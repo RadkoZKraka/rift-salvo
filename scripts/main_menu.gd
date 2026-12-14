@@ -1,13 +1,15 @@
 class_name MainMenu
 extends CanvasLayer
 ## Title menu: CONTINUE (newest save), PLAY (pick one of Game.SLOT_COUNT slots:
-## empty = new run, saved = resume) and DAILY RUN (fixed seed, no saving).
+## saved = resume; empty = NEW RUN screen with SEED / START / BACK) and DAILY RUN
+## (fixed seed, no saving). The SEED row (slot and new-run screens) sets the seed
+## of the next new run.
 ## Keyboard/gamepad: up/down + start/fire, ESC = back. Touch: tap a row.
 
 signal slot_chosen(slot: int)  # resume if the slot has a save, else a new run
 signal daily_chosen
 
-enum Screen { ROOT, SLOTS }
+enum Screen { ROOT, SLOTS, NEW_RUN }
 
 const ROW_Y := 222.0
 const ROW_H := 58.0
@@ -33,6 +35,8 @@ var _open := false
 ## "< BACK" button in the top-left corner of the slot screen (layer coordinates).
 var _back_btn: Panel
 var _seed_edit: LineEdit
+## Slot the NEW RUN screen will start in.
+var _new_slot := -1
 
 
 func _ready() -> void:
@@ -87,9 +91,17 @@ func _ready() -> void:
 
 	# Seed entry (slot screen): a LineEdit over the SEED row; numbers or words.
 	_seed_edit = LineEdit.new()
-	_seed_edit.position = Vector2(ROW_X + 8, ROW_Y + 6)
-	_seed_edit.size = Vector2(ROW_W - 16, ROW_H - 22)
-	_seed_edit.placeholder_text = "type a seed, ENTER = ok, empty = random"
+	_seed_edit.position = Vector2(ROW_X + 4, ROW_Y + 4)
+	_seed_edit.size = Vector2(ROW_W - 8, ROW_H - 18)
+	_seed_edit.placeholder_text = "number or word (empty = random)"
+	var edit_bg := StyleBoxFlat.new()  # opaque: covers the row's own text while typing
+	edit_bg.bg_color = Color(0.05, 0.06, 0.12)
+	edit_bg.border_color = Color(1.0, 0.85, 0.4)
+	edit_bg.set_border_width_all(2)
+	edit_bg.set_corner_radius_all(6)
+	edit_bg.content_margin_left = 12
+	_seed_edit.add_theme_stylebox_override("normal", edit_bg)
+	_seed_edit.add_theme_stylebox_override("focus", edit_bg)
 	_seed_edit.max_length = 24
 	_seed_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_DEFAULT
 	_seed_edit.add_theme_font_size_override("font_size", 18)
@@ -130,7 +142,7 @@ func _show_root() -> void:
 	var recent := Game.most_recent_slot()
 	if recent >= 0:
 		_items.append({"id": "continue", "text": "CONTINUE", "sub": _slot_summary(recent), "slot": recent})
-	_items.append({"id": "play", "text": "PLAY", "sub": "Choose a save slot"})
+	_items.append({"id": "play", "text": "PLAY", "sub": "Choose a save slot and a seed"})
 	var best := ("Seed %d for everyone" % Game.DAILY_SEED + ("  -  best %d" % Game.daily_best if Game.daily_best > 0 else ""))
 	_items.append({"id": "daily", "text": "DAILY RUN", "sub": best})
 	_subtitle.text = "HI %07d" % Game.high_score
@@ -145,8 +157,7 @@ func _show_slots() -> void:
 	_back_btn.visible = true
 	_confirm_delete = -1
 	_items.clear()
-	_items.append({"id": "seed", "text": "SEED:  " + (str(Game.pending_seed) if Game.pending_seed >= 0 else "RANDOM"),
-		"sub": "Seed for new runs - tap to type a number or a word"})
+	_items.append(_seed_item())
 	for i in Game.SLOT_COUNT:
 		var info := Game.slot_info(i)
 		var sub := "Empty - start a new run" if info.is_empty() else _slot_summary(i)
@@ -156,6 +167,27 @@ func _show_slots() -> void:
 	_hint.text = ("Saved runs resume at the start of their wave.\nA run's save is erased when it ends."
 			+ ("\nDEL erases a save." if Game.touch_ui else "\n\nESC - back    DEL / X - erase save"))
 	_sel = 0
+	_refresh()
+
+
+func _seed_item() -> Dictionary:
+	return {"id": "seed", "text": "SEED:  " + (str(Game.pending_seed) if Game.pending_seed >= 0 else "RANDOM"),
+		"sub": "Tap to type a number or a word (empty = random)"}
+
+
+## An empty slot was chosen: confirm the seed, then START (or go BACK).
+func _show_new_run(slot: int) -> void:
+	_screen = Screen.NEW_RUN
+	_new_slot = slot
+	_back_btn.visible = true
+	_confirm_delete = -1
+	_items.clear()
+	_items.append(_seed_item())
+	_items.append({"id": "start", "text": "START", "sub": "New run in slot %d" % (slot + 1)})
+	_items.append({"id": "back_slots", "text": "<  BACK", "sub": "Choose another slot"})
+	_subtitle.text = "NEW RUN  -  SLOT %d" % (slot + 1)
+	_hint.text = "The seed decides drafts, drops and waves." + ("" if Game.touch_ui else "\n\nESC - back")
+	_sel = 1
 	_refresh()
 
 
@@ -176,9 +208,20 @@ func _activate(i: int) -> void:
 	var item := _items[i]
 	Sfx.play("select", 0.0)
 	match item.id:
-		"continue", "slot":
+		"continue":
 			close()
 			slot_chosen.emit(item.slot)
+		"slot":
+			if item.get("saved", false):
+				close()
+				slot_chosen.emit(item.slot)
+			else:
+				_show_new_run(item.slot)
+		"start":
+			close()
+			slot_chosen.emit(_new_slot)
+		"back_slots":
+			_show_slots()
 		"play":
 			_show_slots()
 		"seed":
@@ -207,7 +250,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if t.pressed:
 			var p := Game.to_menu(t.position)
 			if _back_btn.visible and _back_btn.get_rect().grow(8.0).has_point(p):
-				_show_root()
+				_go_back()
 				get_viewport().set_input_as_handled()
 				return
 			for i in _items.size():
@@ -236,8 +279,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo \
 			and (event as InputEventKey).physical_keycode in [KEY_DELETE, KEY_BACKSPACE, KEY_X] and _can_delete(_sel):
 		_delete_pressed(_sel)
-	elif (event.is_action_pressed("pause") or event.is_action_pressed("ui_cancel")) and _screen == Screen.SLOTS:
-		_show_root()
+	elif (event.is_action_pressed("pause") or event.is_action_pressed("ui_cancel")) and _screen != Screen.ROOT:
+		_go_back()
 	else:
 		return
 	get_viewport().set_input_as_handled()
@@ -251,7 +294,18 @@ func _finish_seed_edit() -> void:
 	_seed_edit.release_focus()
 	_seed_edit.visible = false
 	Sfx.play("select", 0.0)
-	_show_slots()
+	if _screen == Screen.NEW_RUN:
+		_show_new_run(_new_slot)
+	else:
+		_show_slots()
+
+
+func _go_back() -> void:
+	Sfx.play("select", 0.0)
+	if _screen == Screen.NEW_RUN:
+		_show_slots()
+	else:
+		_show_root()
 
 
 func _can_delete(i: int) -> bool:

@@ -6,6 +6,10 @@ extends CanvasLayer
 
 signal resume_requested
 signal quit_requested
+## RESTART (confirmed with a second tap): a new run with a new random seed.
+signal restart_requested
+
+var _restart_armed := false
 
 const STATS := ["weapon", "damage", "fire_rate", "speed", "shield", "magnet"]
 const TILE := 50.0
@@ -119,9 +123,11 @@ func _show_main() -> void:
 	_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_button("resume", "RESUME", 0)
 	_button("options", "OPTIONS", 1)
-	_button("quit", "QUIT TO MENU", 2)
+	_button("restart", "RESTART", 2, BTN_Y, true, 0)
+	_button("quit", "MENU", 2, BTN_Y, true, 1)
+	_restart_armed = false
 	if not Game.touch_ui:
-		var keys := _text(Vector2(0, 594), Vector2(480, 20), "ARROWS - select icon   P / ESC - resume   O - options   Q - quit", 12)
+		var keys := _text(Vector2(0, 594), Vector2(480, 20), "ARROWS - icon   P / ESC - resume   O - options   R - restart   Q - quit", 12)
 		keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		keys.modulate = Color(0.6, 0.6, 0.65)
 	_update_desc()
@@ -160,6 +166,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and (event as InputEventKey).pressed and (event as InputEventKey).physical_keycode == KEY_O:
 		_press("options")
 		get_viewport().set_input_as_handled()
+	elif event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo \
+			and (event as InputEventKey).physical_keycode == KEY_R:
+		_press("restart")
+		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("move_left") or event.is_action_pressed("move_right"):
 		var d := -1 if event.is_action_pressed("move_left") else 1
 		_sel = wrapi(_sel + d, 0, _tiles.size()) if _sel >= 0 else 0
@@ -192,6 +202,17 @@ func _press(id: String) -> void:
 			resume_requested.emit()
 		"quit":
 			quit_requested.emit()
+		"restart":
+			if _restart_armed:
+				restart_requested.emit()
+			else:
+				_restart_armed = true  # first tap asks, second restarts
+				for b in _buttons:
+					if b.id == "restart":
+						(b.label as Label).text = "SURE?"
+				_desc_title.text = "RESTART"
+				_desc.text = ("Tap SURE? to start the daily run again." if Game.daily
+						else "Tap SURE? to start over with a new random seed. This run is lost.")
 		"options":
 			_show_options()
 		"back":
@@ -273,7 +294,7 @@ func _draw_canvas() -> void:
 	for b in _buttons:
 		var r: Rect2 = b.rect
 		_canvas.draw_rect(r, Color(0.05, 0.07, 0.15, 0.95))
-		var border := Color(1.0, 0.45, 0.45) if b.id == "quit" else Color(0.4, 0.85, 1.0)
+		var border := Color(1.0, 0.45, 0.45) if b.id in ["quit", "restart"] else Color(0.4, 0.85, 1.0)
 		_canvas.draw_rect(r, border, false, 2.0)
 	if _page == Page.MAIN:
 		_canvas.draw_rect(Rect2(30, DESC_Y, 420, DESC_H), Color(0.04, 0.05, 0.11, 0.95))
@@ -287,12 +308,16 @@ func _tile_rect(col: int, y: float) -> Rect2:
 	return Rect2((Game.BASE_SIZE.x - row_w) / 2.0 + col * (TILE + GAP), y, TILE, TILE)
 
 
-func _button(id: String, text: String, index: int, top: float = BTN_Y) -> void:
+## half: two buttons share the row (column 0 = left, 1 = right).
+func _button(id: String, text: String, index: int, top: float = BTN_Y, half: bool = false, column: int = 0) -> void:
 	var r := Rect2((Game.BASE_SIZE.x - BTN_W) / 2.0, top + index * (BTN_H + BTN_GAP), BTN_W, BTN_H)
+	if half:
+		r.size.x = (BTN_W - BTN_GAP) / 2.0
+		r.position.x += column * (r.size.x + BTN_GAP)
 	var l := _text(r.position, r.size, text, 18)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	l.modulate = Color(1.0, 0.75, 0.75) if id == "quit" else Color(0.85, 0.95, 1.0)
+	l.modulate = Color(1.0, 0.75, 0.75) if id in ["quit", "restart"] else Color(0.85, 0.95, 1.0)
 	_buttons.append({"id": id, "rect": r, "label": l})
 
 

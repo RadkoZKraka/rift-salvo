@@ -75,6 +75,7 @@ func _ready() -> void:
 	add_child(pause_menu)
 	pause_menu.resume_requested.connect(_toggle_pause)
 	pause_menu.quit_requested.connect(_quit_to_menu)
+	pause_menu.restart_requested.connect(_restart_run)
 	hud.wave_manager = wave_manager
 
 	wave_manager.wave_started.connect(_on_wave_started)
@@ -149,6 +150,19 @@ func _quit_to_menu() -> void:
 	Game.save_high_score()
 	pause_menu.close()
 	_show_menu()
+
+
+## Pause > RESTART: throws this run away and starts a new one in the same slot
+## with a new random seed (the daily run restarts as the daily run).
+func _restart_run() -> void:
+	Game.save_high_score()
+	pause_menu.close()
+	var slot := Game.slot
+	var daily := Game.daily
+	if slot >= 0:
+		Game.delete_slot(slot)
+	Game.pending_seed = -1
+	_start_game(true, -1 if daily else slot, daily)
 
 
 ## with_draft: open the starting perk draft before wave 1 (new runs).
