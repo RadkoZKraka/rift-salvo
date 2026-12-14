@@ -6,11 +6,13 @@ commit messages are in English.
 
 ## Running
 
-Godot is not on PATH. On the Mac mini the editor binary is
-`~/Downloads/Godot.app/Contents/MacOS/Godot` (4.8 stable); other machines may differ.
+Godot is not on PATH. On both Macs the editor binary is
+`/Applications/Godot.app/Contents/MacOS/Godot` (4.8 stable). The `godot` MCP server
+(`@coding-solo/godot-mcp`, configured in the Claude app) uses the same path via `GODOT_PATH`;
+when it is connected, prefer its `run_project` / `get_debug_output` tools for running the game.
 
 ```bash
-GODOT=~/Downloads/Godot.app/Contents/MacOS/Godot
+GODOT=/Applications/Godot.app/Contents/MacOS/Godot
 $GODOT --headless --path . --import        # (re)import + script check; run after a fresh clone
 $GODOT --path .                            # play
 $GODOT --path . -- --autoplay              # self-playing ship, auto perk picks / shop buys
