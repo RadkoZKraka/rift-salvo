@@ -24,6 +24,17 @@ There are no automated tests; verify changes with a headless import (script erro
 there) and an `--autoplay` run. The only warning expected at startup is
 "2D MSAA is not yet supported for GLES3" (harmless, renderer is GL Compatibility).
 
+## Working across two computers
+
+The owner works on this repo from a Mac mini and a MacBook; Claude's memory is not shared
+between them, so GitHub is the hand-off point.
+
+- `.claude/settings.json` runs `.claude/hooks/sync-check.sh` at every session start: it
+  fetches and reports if `main` is behind/ahead of `origin/main` or has uncommitted changes.
+  When it reports something, mention it to the user at the start of the reply and offer to fix it.
+- At the end of a work session, when the user is done, offer to commit and push, so the
+  other computer can pull it. Commit messages are the hand-off notes — make them descriptive.
+
 ## Architecture
 
 Everything is built in code: `scenes/main.tscn` is a single `Node2D` with `scripts/main.gd`.
