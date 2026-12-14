@@ -45,10 +45,11 @@ xcrun devicectl device process launch --device <udid> com.radkozkraka.riftsalvo
 ```
 
 Free Personal Team builds expire after 7 days. Touch: drag anywhere moves the ship
-(relative), a held finger fires, `Game.pause_rect` is the pause button. The playfield is
-480 wide and as tall as the screen's aspect needs (`Game.VIEW_SIZE`, stretch aspect
-`keep_width`); menus are 640-tall layouts centred with `Game.menu_offset`; respect
-`Game.safe_top` / `Game.safe_bottom`. UI `Control`s must use `MOUSE_FILTER_IGNORE`, or
+(relative), a held finger fires, `Game.pause_rect` is the pause button. The battlefield is
+always 1044 tall and as wide as the screen's aspect needs (360..2400, `Game.VIEW_SIZE`,
+S = width / 480; portrait and landscape, resized live). Menus are 480x640 layouts scaled
+with `Game.fit_menu_layer` (touches: `Game.to_menu`); the HUD rebuilds on
+`Game.layout_changed`; respect `Game.safe_top/bottom/left/right`. UI `Control`s must use `MOUSE_FILTER_IGNORE`, or
 they swallow touches before `_unhandled_input`.
 
 ## Working across two computers
@@ -116,7 +117,12 @@ per-loop bonus in WaveManager. Boss `tier` grows each boss fight and unlocks att
 - Collision layers: 1 player, 2 enemies/boss, 4 player bullets, 8 enemy bullets,
   16 pickups. Player masks 2|8|16, enemies mask 4.
 - Groups: `player`, `enemies` (bosses too), `boss`, `bullets`, `powerups`, `coins`.
-- Base viewport 480×640, stretch `canvas_items`/`keep_width`; `Game.VIEW_SIZE` is the real size.
+- Viewport 480×1044, stretch `canvas_items`/`keep`, width set at runtime by `Game._apply_layout`.
+- Gameplay randomness only through `Game.roll/pick` (`DetRng`, keyed by `Game.run_seed`);
+  cosmetics only through `Game.fx`. Gameplay code runs in `_physics_process`.
+- Rules (hp, damage, rewards, drops) belong to `LogicalEnemy`; `Enemy` nodes are its
+  physical units. Damage goes through `WaveManager.apply_damage`.
+- Tests: `./tests/run_tests.sh <godot>`; balance: `tools/balance.gd`. See GAME_CONTEXT.md §0.
 - Typed GDScript, `class_name` on every entity script, `##` doc comments at the top of files.
 - Adding a perk: add it to `Perks.DEFS` with a comment naming where it is implemented,
   then implement the effect via `Game.perk("id")` in that script.

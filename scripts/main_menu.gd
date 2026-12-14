@@ -9,7 +9,7 @@ signal daily_chosen
 
 enum Screen { ROOT, SLOTS }
 
-const ROW_Y := 250.0
+const ROW_Y := 222.0
 const ROW_H := 58.0
 const ROW_X := 60.0
 const ROW_W := 360.0
@@ -32,21 +32,20 @@ var _lock := 0.0
 var _open := false
 ## "< BACK" button in the top-left corner of the slot screen (layer coordinates).
 var _back_btn: Panel
+var _seed_edit: LineEdit
 
 
 func _ready() -> void:
 	layer = 12
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	visible = false
-	offset.y = Game.menu_offset
-
-	var title := _label(Vector2(0, 110), Vector2(Game.VIEW_SIZE.x, 50), 40, HORIZONTAL_ALIGNMENT_CENTER)
+	var title := _label(Vector2(0, 110), Vector2(Game.BASE_SIZE.x, 50), 40, HORIZONTAL_ALIGNMENT_CENTER)
 	title.text = "R I F T   S A L V O"
 	title.modulate = Color(0.45, 0.9, 1.0)
-	_subtitle = _label(Vector2(0, 170), Vector2(Game.VIEW_SIZE.x, 26), 16, HORIZONTAL_ALIGNMENT_CENTER)
+	_subtitle = _label(Vector2(0, 170), Vector2(Game.BASE_SIZE.x, 26), 16, HORIZONTAL_ALIGNMENT_CENTER)
 	_subtitle.modulate = Color(1.0, 0.85, 0.4)
 
-	for i in 4:
+	for i in 5:
 		var row := Panel.new()
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.position = Vector2(ROW_X, ROW_Y + i * ROW_H)
@@ -67,7 +66,7 @@ func _ready() -> void:
 
 	_back_btn = Panel.new()
 	_back_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_back_btn.position = Vector2(14, -Game.menu_offset + Game.safe_top + 14.0)
+
 	_back_btn.size = Vector2(110, 44)
 	var bsb := StyleBoxFlat.new()
 	bsb.bg_color = Color(0.04, 0.06, 0.13, 0.85)
@@ -83,8 +82,29 @@ func _ready() -> void:
 	bl.reparent(_back_btn, false)
 	_back_btn.visible = false
 
-	_hint = _label(Vector2(0, 520), Vector2(Game.VIEW_SIZE.x, 80), 13, HORIZONTAL_ALIGNMENT_CENTER)
+	_hint = _label(Vector2(0, 522), Vector2(Game.BASE_SIZE.x, 80), 13, HORIZONTAL_ALIGNMENT_CENTER)
 	_hint.modulate = Color(0.65, 0.65, 0.72)
+
+	# Seed entry (slot screen): a LineEdit over the SEED row; numbers or words.
+	_seed_edit = LineEdit.new()
+	_seed_edit.position = Vector2(ROW_X + 8, ROW_Y + 6)
+	_seed_edit.size = Vector2(ROW_W - 16, ROW_H - 22)
+	_seed_edit.placeholder_text = "type a seed, ENTER = ok, empty = random"
+	_seed_edit.max_length = 24
+	_seed_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_DEFAULT
+	_seed_edit.add_theme_font_size_override("font_size", 18)
+	_seed_edit.visible = false
+	_seed_edit.text_submitted.connect(func(_t: String) -> void: _finish_seed_edit())
+	add_child(_seed_edit)
+	_relayout()
+	Game.layout_changed.connect(_relayout)
+
+
+## Scales/centres the 480x640 layout; BACK sits in the screen's top-left corner.
+func _relayout() -> void:
+	Game.fit_menu_layer(self)
+	var corner := Game.to_menu(Vector2(Game.safe_left, Game.safe_top))
+	_back_btn.position = Vector2(maxf(14.0, corner.x + 14.0), corner.y + 14.0)
 
 
 func open() -> void:
@@ -111,7 +131,7 @@ func _show_root() -> void:
 	if recent >= 0:
 		_items.append({"id": "continue", "text": "CONTINUE", "sub": _slot_summary(recent), "slot": recent})
 	_items.append({"id": "play", "text": "PLAY", "sub": "Choose a save slot"})
-	var best := "Best %d" % Game.daily_best if Game.daily_best > 0 else "Same run every time - beat your best"
+	var best := ("Seed %d for everyone" % Game.DAILY_SEED + ("  -  best %d" % Game.daily_best if Game.daily_best > 0 else ""))
 	_items.append({"id": "daily", "text": "DAILY RUN", "sub": best})
 	_subtitle.text = "HI %07d" % Game.high_score
 	_hint.text = ("TAP to choose" if Game.touch_ui
@@ -125,6 +145,8 @@ func _show_slots() -> void:
 	_back_btn.visible = true
 	_confirm_delete = -1
 	_items.clear()
+	_items.append({"id": "seed", "text": "SEED:  " + (str(Game.pending_seed) if Game.pending_seed >= 0 else "RANDOM"),
+		"sub": "Seed for new runs - tap to type a number or a word"})
 	for i in Game.SLOT_COUNT:
 		var info := Game.slot_info(i)
 		var sub := "Empty - start a new run" if info.is_empty() else _slot_summary(i)
@@ -144,7 +166,10 @@ func _slot_summary(i: int) -> String:
 	var t := "Slot %d  -  Wave %d" % [i + 1, info.wave]
 	if info.loop > 0:
 		t += " NG+%d" % info.loop
-	return t + "  -  %d pts" % info.score
+	t += "  -  %d pts" % info.score
+	if info.seed >= 0:
+		t += "  -  seed %d" % info.seed
+	return t
 
 
 func _activate(i: int) -> void:
@@ -156,6 +181,11 @@ func _activate(i: int) -> void:
 			slot_chosen.emit(item.slot)
 		"play":
 			_show_slots()
+		"seed":
+			_seed_edit.text = str(Game.pending_seed) if Game.pending_seed >= 0 else ""
+			_seed_edit.visible = true
+			_seed_edit.grab_focus()
+			_seed_edit.edit()
 		"daily":
 			close()
 			daily_chosen.emit()
@@ -166,10 +196,16 @@ func _activate(i: int) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not _open or _lock > 0.0:
 		return
+	if _seed_edit.visible:
+		# Typing goes to the LineEdit; a tap anywhere else confirms it.
+		if event is InputEventScreenTouch and (event as InputEventScreenTouch).pressed:
+			_finish_seed_edit()
+			get_viewport().set_input_as_handled()
+		return
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
 		if t.pressed:
-			var p := t.position - Vector2(0, Game.menu_offset)
+			var p := Game.to_menu(t.position)
 			if _back_btn.visible and _back_btn.get_rect().grow(8.0).has_point(p):
 				_show_root()
 				get_viewport().set_input_as_handled()
@@ -205,6 +241,17 @@ func _unhandled_input(event: InputEvent) -> void:
 	else:
 		return
 	get_viewport().set_input_as_handled()
+
+
+func _finish_seed_edit() -> void:
+	if not _seed_edit.visible:
+		return
+	var t := _seed_edit.text.strip_edges()
+	Game.pending_seed = DetRng.seed_from_text(t) if t != "" else -1
+	_seed_edit.release_focus()
+	_seed_edit.visible = false
+	Sfx.play("select", 0.0)
+	_show_slots()
 
 
 func _can_delete(i: int) -> bool:

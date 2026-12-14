@@ -17,8 +17,8 @@ static func create(pos: Vector2, k: Kind) -> PowerUp:
 	return p
 
 
-static func random_kind() -> Kind:
-	var r := randf()
+## Pickup kind for a roll in [0, 1) (the caller supplies a keyed DetRng roll).
+static func random_kind(r: float) -> Kind:
 	if r < 0.18:
 		return Kind.POWER
 	if r < 0.25:
@@ -42,7 +42,7 @@ func _ready() -> void:
 	add_child(shape)
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	_t += delta
 	queue_redraw()
 	var reach := Game.magnet_radius()

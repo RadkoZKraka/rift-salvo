@@ -39,8 +39,13 @@ var _players: Array[AudioStreamPlayer] = []
 var _next := 0
 
 
+## Own RNG for pitch jitter: sound settings must never shift gameplay randomness.
+var _pitch_rng := RandomNumberGenerator.new()
+
+
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS  # menus and the shop run while paused
+	_pitch_rng.randomize()
 	for i in VOICES:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -60,7 +65,7 @@ func play(id: String, pitch_jitter: float = 0.05) -> void:
 	_next = (_next + 1) % VOICES
 	p.stream = _streams[id]
 	p.volume_db = DEFS[id].db + BOOST_DB + master_db
-	p.pitch_scale = 1.0 + randf_range(-pitch_jitter, pitch_jitter)
+	p.pitch_scale = 1.0 + _pitch_rng.randf_range(-pitch_jitter, pitch_jitter)
 	p.play()
 
 

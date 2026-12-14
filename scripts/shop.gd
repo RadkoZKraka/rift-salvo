@@ -31,14 +31,16 @@ func _ready() -> void:
 	layer = 10
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	visible = false
-	offset.y = Game.menu_offset  # centre the 640-tall layout on taller screens
-
 	var bg := ColorRect.new()
 	bg.color = Color(0, 0, 0, 0.7)
-	bg.size = Game.VIEW_SIZE
-	bg.position.y = -Game.menu_offset  # layer is offset; keep the backdrop full-screen
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
+	# 480x640 layout, scaled and centred on any screen; backdrop covers it all.
+	var relayout := func() -> void:
+		Game.fit_menu_layer(self)
+		Game.fit_backdrop(bg)
+	relayout.call()
+	Game.layout_changed.connect(relayout)
 
 	var panel := Panel.new()
 	panel.position = Vector2(25, 100)
@@ -93,7 +95,7 @@ func open() -> void:
 	visible = true
 	_sel = 0
 	_lock = 0.4
-	_art_offers = Artifacts.roll(2)
+	_art_offers = Artifacts.roll(2, "artifact_offer", Game.wave_key())
 	_art_sold = [false, false]
 	_info.text = "TAP an item to see it, TAP again to buy" if Game.touch_ui else "UP / DOWN - select    SPACE / ENTER - buy"
 	_info.modulate = Color(0.75, 0.75, 0.8)
@@ -110,8 +112,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
 		if t.pressed:
-			var y := t.position.y - Game.menu_offset
-			if t.position.x >= 25.0 and t.position.x <= 455.0:
+			var p := Game.to_menu(t.position)
+			var y := p.y
+			if p.x >= 25.0 and p.x <= 455.0:
 				for row in ITEMS.size():
 					if y >= _row_y(row) - 6.0 and y < _row_y(row) - 6.0 + ROW_H:
 						# First tap selects and explains; a second tap on the same row buys.
@@ -177,7 +180,7 @@ func item_info(id: String) -> Dictionary:
 			# Levels count upgrades bought (the base gun is level 0).
 			return {"name": "Weapon spread", "level": Game.weapon_level - 1, "max": Game.MAX_WEAPON - 1,
 				"price": 1500 * Game.weapon_level,
-				"desc": "More bullets per shot: %d -> %d streams." % [_streams(Game.weapon_level), _streams(Game.weapon_level + 1)]}
+				"desc": "More bullets per shot: %d -> %d streams." % [streams(Game.weapon_level), streams(Game.weapon_level + 1)]}
 		"damage":
 			return {"name": "Bullet damage", "level": Game.damage_level - 1, "max": Game.MAX_DAMAGE - 1,
 				"price": 2000 * Game.damage_level,
@@ -185,7 +188,7 @@ func item_info(id: String) -> Dictionary:
 		"fire_rate":
 			return {"name": "Fire rate", "level": Game.fire_rate_level, "max": Game.MAX_FIRE_RATE,
 				"price": 1200 * (Game.fire_rate_level + 1),
-				"desc": "Shoot 12%% faster per level (%.1f -> %.1f shots/s)." % [_shots_per_s(Game.fire_rate_level), _shots_per_s(Game.fire_rate_level + 1)]}
+				"desc": "Shot delay x0.88 per level (%.1f -> %.1f shots/s)." % [_shots_per_s(Game.fire_rate_level), _shots_per_s(Game.fire_rate_level + 1)]}
 		"speed":
 			return {"name": "Thrusters", "level": Game.speed_level, "max": Game.MAX_SPEED,
 				"price": 900 * (Game.speed_level + 1),
@@ -212,7 +215,7 @@ func _minor_count() -> int:
 	return n
 
 
-func _streams(level: int) -> int:
+static func streams(level: int) -> int:
 	return [1, 2, 3, 4, 6][clampi(level, 1, 5) - 1]
 
 

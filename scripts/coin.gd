@@ -12,12 +12,12 @@ var _t := 0.0
 var _pulled := false
 ## Set when a wave is wiped before it formed up: fly to the player from anywhere.
 var vacuum := false
-## Squadron of the enemy that dropped it (for the clean-sweep bonus), -1 = none.
-var squad := -1
+## Squadron id of the enemy that dropped it (for the clean-sweep bonus), "" = none.
+var squad := ""
 
 
 ## Spawns `total` credits around pos as up to `max_coins` coins that burst outwards.
-static func burst(pos: Vector2, total: int, max_coins: int = 3, squad: int = -1) -> void:
+static func burst(pos: Vector2, total: int, max_coins: int = 3, squad: String = "") -> void:
 	var n := clampi(ceili(total / 6.0), 1, max_coins)
 	for i in n:
 		var c := Coin.new()
@@ -25,7 +25,7 @@ static func burst(pos: Vector2, total: int, max_coins: int = 3, squad: int = -1)
 		c.squad = squad
 		c.position = pos
 		var spread := 60.0 + 20.0 * n
-		c.velocity = Vector2(randf_range(-spread, spread), randf_range(-140.0, -60.0))
+		c.velocity = Vector2(Game.fx.randf_range(-spread, spread), Game.fx.randf_range(-140.0, -60.0))
 		Game.spawn(c)
 
 
@@ -39,10 +39,10 @@ func _ready() -> void:
 	circle.radius = PICKUP_RADIUS
 	shape.shape = circle
 	add_child(shape)
-	_t = randf() * TAU
+	_t = Game.fx.randf() * TAU
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	_t += delta
 	var player := get_tree().get_first_node_in_group("player") as Node2D
 	var reach := Game.magnet_radius()

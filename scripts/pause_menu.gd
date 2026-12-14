@@ -41,13 +41,15 @@ func _ready() -> void:
 	layer = 11
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	visible = false
-	offset.y = Game.menu_offset
 	var bg := ColorRect.new()
 	bg.color = Color(0, 0, 0, 0.72)
-	bg.size = Game.VIEW_SIZE
-	bg.position.y = -Game.menu_offset
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
+	var relayout := func() -> void:
+		Game.fit_menu_layer(self)
+		Game.fit_backdrop(bg)
+	relayout.call()
+	Game.layout_changed.connect(relayout)
 	_canvas = Control.new()
 	_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_canvas.size = Vector2(Game.BASE_SIZE.x, Game.BASE_SIZE.y)
@@ -88,6 +90,10 @@ func _show_main() -> void:
 	_page = Page.MAIN
 	_clear()
 	_title("PAUSED", 50)
+	var seed_label := _text(Vector2(240, 60), Vector2(200, 18), "SEED %d%s" % [Game.run_seed,
+			"  (daily)" if Game.daily else ("  (migrated)" if Game.seed_migrated else "")], 13)
+	seed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	seed_label.modulate = Color(1.0, 0.85, 0.4)
 	_section("SHIP", STAT_Y - 19)
 	for i in STATS.size():
 		_tiles.append({"id": STATS[i], "kind": "stat", "rect": _tile_rect(i, STAT_Y)})
@@ -141,7 +147,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
 		if t.pressed and _lock <= 0.0:
-			_tap(t.position - Vector2(0, Game.menu_offset))
+			_tap(Game.to_menu(t.position))
 		get_viewport().set_input_as_handled()
 		return
 	if _lock > 0.0:
@@ -163,6 +169,10 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _tap(p: Vector2) -> void:
+	if Rect2(240, 50, 220, 36).has_point(p):  # tapping SEED toggles the debug overlay
+		Game.debug_overlay = not Game.debug_overlay
+		Sfx.play("click")
+		return
 	for i in _tiles.size():
 		if (_tiles[i].rect as Rect2).grow(GAP / 2.0).has_point(p):
 			_sel = i

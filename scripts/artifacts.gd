@@ -11,7 +11,7 @@ const DEFS := {
 	"overcharger": {"name": "Overcharger", "desc": "bullet damage", "minor": 0.07, "major": 0.20, "fmt": "+%d%%", "pct": true, "icon": "damage"},       # Game.bullet_damage
 	"plating": {"name": "Ablative Plating", "desc": "chance to shrug off a hit", "minor": 0.05, "major": 0.15, "fmt": "%d%%", "pct": true, "icon": "shield"},  # Player._take_hit
 	"ion_coil": {"name": "Ion Coil", "desc": "ship speed", "minor": 0.05, "major": 0.15, "fmt": "+%d%%", "pct": true, "icon": "speed"},                # Game.ship_speed
-	"salvage": {"name": "Salvage Lens", "desc": "credits from coins", "minor": 0.12, "major": 0.35, "fmt": "+%d%%", "pct": true, "icon": "greed"},      # Game.add_credits
+	"salvage": {"name": "Salvage Lens", "desc": "credits from every source", "minor": 0.12, "major": 0.35, "fmt": "+%d%%", "pct": true, "icon": "greed"},      # Game.add_credits
 	"capacitor": {"name": "Capacitor", "desc": "seconds of Rapid fire", "minor": 2.0, "major": 6.0, "fmt": "+%d", "pct": false, "icon": "overdrive"},  # Player.rapid_duration
 	"lodestone": {"name": "Lodestone", "desc": "px magnet reach", "minor": 15.0, "major": 40.0, "fmt": "+%d", "pct": false, "icon": "magnet"},          # Game.magnet_radius
 	"phase": {"name": "Phase Emitter", "desc": "s invulnerability after a hit", "minor": 0.4, "major": 1.2, "fmt": "+%.1f", "pct": false, "icon": "glass"},  # Player._set_invuln
@@ -35,10 +35,11 @@ static func badge(id: String, value: float) -> String:
 	return d.fmt % shown
 
 
-## `count` distinct random artifact ids.
-static func roll(count: int) -> Array[String]:
-	var ids: Array[String] = []
-	for id: String in DEFS:
-		ids.append(id)
-	ids.shuffle()
-	return ids.slice(0, count)
+## `count` distinct artifact ids chosen by the run's seed for this offer
+## (domain "artifact_offer" = shop, "artifact_loot" = boss; event = wave key).
+static func roll(count: int, domain: String, event_id: String) -> Array[String]:
+	var ids: Array = DEFS.keys()
+	ids.sort()
+	var out: Array[String] = []
+	out.assign(DetRng.shuffled(ids, Game.run_seed, domain, event_id).slice(0, count))
+	return out

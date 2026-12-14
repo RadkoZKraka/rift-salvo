@@ -29,6 +29,9 @@ var _spiral_angle := 0.0
 var _dying_timer := 0.0
 var _boom_timer := 0.0
 var _color := Color(0.9, 0.3, 0.3)
+var _rings := 0
+## Set by WaveManager: spawns minions and resolves hits.
+var manager: WaveManager  # ring volleys fired (keys the ring's start angle)
 
 
 func setup(boss_tier: int, bullet_speed: float) -> void:
@@ -62,7 +65,7 @@ func _enraged() -> bool:
 	return hp_ratio() < 0.5
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	_time += delta
 	if _flash > 0.0:
 		_flash -= delta
@@ -85,7 +88,7 @@ func _move(delta: float) -> void:
 	if _enraged():
 		speed *= 1.4
 	var target := Vector2(
-		Game.VIEW_SIZE.x / 2.0 + sin(_time * speed) * 150.0,
+		Game.VIEW_SIZE.x / 2.0 + sin(_time * speed) * (Game.VIEW_SIZE.x / 2.0 - 90.0),
 		ENTER_Y + sin(_time * speed * 1.7) * 25.0)
 	position = position.lerp(target, minf(1.0, 4.0 * delta))
 
@@ -132,7 +135,8 @@ func _fire_fan(count: int) -> void:
 
 
 func _fire_ring(count: int) -> void:
-	var start := randf() * TAU
+	_rings += 1
+	var start := Game.roll("boss_ring", "%s_R%d" % [Game.wave_key(), _rings]) * TAU
 	for i in count:
 		_bullet(Vector2.from_angle(start + TAU * i / count) * _bullet_speed * 0.8)
 
@@ -141,10 +145,9 @@ func _spawn_minions(count: int) -> void:
 	var player := get_tree().get_first_node_in_group("player") as Node2D
 	var target_x := player.position.x if player else Game.VIEW_SIZE.x / 2.0
 	for i in count:
-		var m := Enemy.new()
 		var side := -1.0 if i % 2 == 0 else 1.0
-		m.setup_minion(position + Vector2(side * 30.0, 10.0), target_x + side * 50.0, _bullet_speed)
-		Game.spawn(m)
+		if manager:
+			manager.spawn_minion(position + Vector2(side * 30.0, 10.0), target_x + side * 50.0, _bullet_speed)
 
 
 func _bullet(vel: Vector2) -> void:
@@ -155,12 +158,29 @@ func _on_area_entered(area: Area2D) -> void:
 	if state != State.FIGHTING or area.is_queued_for_deletion():
 		return
 	if area is Bullet and (area as Bullet).from_player:
-		hp -= (area as Bullet).consume_hit()
-		_flash = 0.05
-		Sfx.play("hit")
-		if hp <= 0:
-			hp = 0.0
-			_start_dying()
+		if manager:
+			manager.queue_hit(area as Bullet, self)
+		else:
+			apply_hit((area as Bullet).consume_hit())
+
+
+## Bullets only hurt the boss while it fights (not while entering or dying).
+func can_take_hits() -> bool:
+	return state == State.FIGHTING
+
+
+## A resolved player hit (WaveManager._resolve_hits).
+func apply_hit(dmg: float) -> void:
+	if state != State.FIGHTING:
+		return
+	hp -= dmg
+	Game.stats_add("damage_applied", minf(dmg, hp + dmg))
+	_flash = 0.05
+	Sfx.play("hit")
+	if hp <= 0:
+		Game.stats_add("damage_wasted", -hp)
+		hp = 0.0
+		_start_dying()
 
 
 func _start_dying() -> void:
@@ -175,11 +195,11 @@ func _start_dying() -> void:
 func _dying(delta: float) -> void:
 	_dying_timer -= delta
 	_boom_timer -= delta
-	position += Vector2(randf_range(-1, 1), randf_range(-1, 1)) * 1.5
+	position += Vector2(Game.fx.randf_range(-1, 1), Game.fx.randf_range(-1, 1)) * 1.5
 	if _boom_timer <= 0.0:
 		_boom_timer = 0.12
 		Sfx.play("explode")
-		var off := Vector2(randf_range(-RADIUS, RADIUS), randf_range(-RADIUS * 0.6, RADIUS * 0.6))
+		var off := Vector2(Game.fx.randf_range(-RADIUS, RADIUS), Game.fx.randf_range(-RADIUS * 0.6, RADIUS * 0.6))
 		Game.spawn(Explosion.create(position + off, _color, 1.2))
 		Game.shake(4.0)
 	if _dying_timer <= 0.0:

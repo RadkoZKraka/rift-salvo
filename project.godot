@@ -28,10 +28,10 @@ Sfx="*res://scripts/sfx.gd"
 [display]
 
 window/size/viewport_width=480
-window/size/viewport_height=640
+window/size/viewport_height=1044
 window/stretch/mode="canvas_items"
-window/stretch/aspect="keep_width"
-window/handheld/orientation=1
+window/stretch/aspect="keep"
+window/handheld/orientation=6
 
 [gui]
 

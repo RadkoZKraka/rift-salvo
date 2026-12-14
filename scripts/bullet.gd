@@ -8,6 +8,13 @@ var damage := 1.0
 ## Extra enemies this bullet can pass through (Piercing Rounds perk).
 var pierce := 0
 var crit := false
+## Volley id (Game counter "attack") and index within it: stable hit ordering.
+var attack_id := 0
+var proj_index := 0
+## Logical enemy ids (and "boss") this bullet already damaged: one hit each.
+var hit_ids := {}
+## Used up: ignore any further overlaps this tick.
+var spent := false
 
 
 static func create(pos: Vector2, vel: Vector2, player_owned: bool, dmg: float = 1.0) -> Bullet:
@@ -44,12 +51,17 @@ func _ready() -> void:
 func consume_hit() -> float:
 	if pierce > 0:
 		pierce -= 1
+		Game.stats_add("pierce_uses")
 	else:
+		spent = true
+		visible = false
 		queue_free()
 	return damage
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
+	if not from_player:
+		queue_redraw()  # animate the pulse
 	position += velocity * delta
 	if position.y < -30.0 or position.y > Game.VIEW_SIZE.y + 30.0 \
 			or position.x < -30.0 or position.x > Game.VIEW_SIZE.x + 30.0:
@@ -76,7 +88,3 @@ func _draw() -> void:
 		draw_arc(Vector2.ZERO, 6.5, 0.0, TAU, 20, Color(0.15, 0.0, 0.05, 0.9), 1.5)
 		draw_circle(Vector2.ZERO, 3.5, Color(1.0, 0.95, 0.75))
 
-
-func _physics_process(_delta: float) -> void:
-	if not from_player:
-		queue_redraw()  # animate the pulse

@@ -20,12 +20,12 @@ static func create(pos: Vector2, col: Color, size: float = 1.0) -> Explosion:
 
 func _ready() -> void:
 	for i in int(16 * size_mul):
-		var dir := Vector2.from_angle(randf() * TAU)
+		var dir := Vector2.from_angle(Game.fx.randf() * TAU)
 		_particles.append({
 			"pos": Vector2.ZERO,
-			"vel": dir * randf_range(40.0, 190.0) * size_mul,
-			"life": randf_range(0.3, DURATION),
-			"r": randf_range(1.5, 3.5) * sqrt(size_mul),
+			"vel": dir * Game.fx.randf_range(40.0, 190.0) * size_mul,
+			"life": Game.fx.randf_range(0.3, DURATION),
+			"r": Game.fx.randf_range(1.5, 3.5) * sqrt(size_mul),
 		})
 
 

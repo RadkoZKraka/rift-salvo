@@ -105,7 +105,7 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_input_lock -= delta
 	if _shake > 0.0:
-		camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _shake
+		camera.offset = Vector2(Game.fx.randf_range(-1, 1), Game.fx.randf_range(-1, 1)) * _shake
 		_shake = move_toward(_shake, 0.0, 40.0 * delta)
 	else:
 		camera.offset = Vector2.ZERO
@@ -161,11 +161,15 @@ func _start_game(with_draft: bool = true, save_slot: int = -1, daily: bool = fal
 	for child in world.get_children():
 		child.queue_free()
 	Game.reset()
+	# Every gameplay roll is keyed by Game.run_seed (DetRng); the global RNG is unused.
 	if daily:
 		Game.daily = true
-		seed(Game.DAILY_SEED)
+		Game.run_seed = Game.DAILY_SEED
+	elif Game.pending_seed >= 0:
+		Game.run_seed = Game.pending_seed
 	else:
-		randomize()
+		Game.run_seed = DetRng.random_seed()
+	Game.pending_seed = -1
 	var resumed := save_slot >= 0 and Game.load_run(save_slot)
 	if not resumed:
 		Game.slot = save_slot
@@ -272,4 +276,4 @@ func _on_player_destroyed() -> void:
 			reached += "  (NG+%d)" % Game.loop
 		var best := Game.daily_best if Game.daily else Game.high_score
 		var title := "DAILY RUN OVER" if Game.daily else "GAME OVER"
-		hud.show_message("%s\n\nScore %d\n%s\nBest %d\n\n%s - menu" % [title, Game.score, reached, best, "TAP" if Game.touch_ui else "ENTER"], 0.0, 24)
+		hud.show_message("%s\n\nScore %d\n%s\nBest %d\nSeed %d\n\n%s - menu" % [title, Game.score, reached, best, Game.run_seed, "TAP" if Game.touch_ui else "ENTER"], 0.0, 24)

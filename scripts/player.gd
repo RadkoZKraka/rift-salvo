@@ -24,6 +24,9 @@ const TOUCH_SENSITIVITY := 1.4
 var alive := true
 ## When true the ship moves, fires by itself and cannot die (used by --autoplay for testing).
 var autopilot := false
+## Balance runs (--balance): hits are counted in Game.stats but cost nothing, so
+## survival pressure can be measured without the run ending.
+var god_mode := false
 
 var rapid_timer := 0.0
 var _fire_timer := 0.0
@@ -37,6 +40,9 @@ var _time := 0.0
 ## Touch: fingers currently down (index -> true) and drag accumulated since last frame.
 var _touches := {}
 var _touch_drag := Vector2.ZERO
+## Current volley (Game counter "attack") and projectile index within it: key crit rolls.
+var _attack_id := 0
+var _proj_index := 0
 
 
 func _ready() -> void:
@@ -52,7 +58,7 @@ func _ready() -> void:
 	_set_invuln(INVULN_TIME)
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	_time += delta
 	var dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
 	var firing := Input.is_action_pressed("shoot") or not _touches.is_empty()
@@ -70,7 +76,7 @@ func _process(delta: float) -> void:
 		_touch_drag = _touch_drag.limit_length(160.0)  # don't drift on long after a big swipe
 		dir.x = clampf(step.x / (speed * delta), -1.0, 1.0)  # for the bank animation
 	var unclamped := position
-	position.x = clampf(position.x, 18.0, Game.VIEW_SIZE.x - 18.0)
+	position.x = clampf(position.x, 18.0 + Game.safe_left, Game.VIEW_SIZE.x - 18.0 - Game.safe_right)
 	# The whole screen is yours, minus the HUD strip at the top.
 	position.y = clampf(position.y, Game.safe_top + 70.0, Game.VIEW_SIZE.y - 40.0 - Game.safe_bottom)
 	# Pushing into a wall must not bank up drag that later feels sticky.
@@ -106,13 +112,13 @@ func _process(delta: float) -> void:
 ## Ramming: an enemy or boss still overlapping when invulnerability ends hurts too
 ## (area_entered only fires on the first touch).
 func _check_contact() -> void:
-	if not alive or autopilot:
+	if not alive or (autopilot and not god_mode):
 		return
 	for area in get_overlapping_areas():
 		if area.is_queued_for_deletion():
 			continue
 		if area is Enemy and area.visible:
-			(area as Enemy).take_damage(999)
+			(area as Enemy).rammed()
 			_take_hit()
 			return
 		if area is Boss:
@@ -154,7 +160,7 @@ func _autopilot_steer() -> float:
 
 
 func is_invulnerable() -> bool:
-	return _invuln_timer > 0.0 or autopilot
+	return _invuln_timer > 0.0 or (autopilot and not god_mode)
 
 
 func rapid_duration() -> float:
@@ -175,6 +181,8 @@ func fire_delay() -> float:
 
 func _fire() -> void:
 	_fire_timer = fire_delay()
+	_attack_id = Game.next_count("attack")
+	_proj_index = 0
 	Sfx.play("shoot", 0.08)
 	var o := position + Vector2(0, -16)
 	match Game.weapon_level:
@@ -211,10 +219,15 @@ func _drone_position(i: int) -> Vector2:
 func _shot(pos: Vector2, angle_deg: float, damage_scale: float = 1.0) -> void:
 	var vel := Vector2.UP.rotated(deg_to_rad(angle_deg)) * BULLET_SPEED
 	var dmg := Game.bullet_damage() * damage_scale
-	var crit := randf() < 0.1 * Game.perk("crit")
+	# One keyed roll per real projectile: attack (volley) id + projectile index.
+	var crit := Game.roll("critical_hit", "A%d_P%d" % [_attack_id, _proj_index]) < 0.1 * Game.perk("crit")
 	if crit:
 		dmg *= 3.0
+		Game.stats_add("crits")
 	var b := Bullet.create(pos, vel, true, dmg)
+	b.attack_id = _attack_id
+	b.proj_index = _proj_index
+	_proj_index += 1
 	b.crit = crit
 	b.pierce = Game.perk("pierce")
 	Game.spawn(b)
@@ -230,6 +243,7 @@ func _on_area_entered(area: Area2D) -> void:
 		Sfx.play("coin")
 		if not (area as Coin).vacuum:  # vacuumed coins were credited already
 			Game.add_credits((area as Coin).value)
+			Game.stats_add("credits_collected", (area as Coin).value)
 		area.queue_free()
 		return
 	if is_invulnerable():
@@ -238,13 +252,14 @@ func _on_area_entered(area: Area2D) -> void:
 		area.queue_free()
 		_take_hit()
 	elif area is Enemy and area.visible:
-		(area as Enemy).take_damage(999)
+		(area as Enemy).rammed()
 		_take_hit()
 	elif area is Boss:
 		_take_hit()
 
 
 func _collect(pickup: PowerUp) -> void:
+	Game.stats_add("pickups_collected")
 	match pickup.kind:
 		PowerUp.Kind.POWER:
 			# +5% bullet damage per pickup, capped at x1.20; extra ones become credits.
@@ -274,7 +289,11 @@ func _collect(pickup: PowerUp) -> void:
 
 func _take_hit() -> void:
 	# Ablative Plating: a chance to shrug the hit off entirely.
-	if randf() < minf(Game.artifact("plating"), Artifacts.PLATING_CAP):
+	var incoming := Game.next_count("incoming")
+	Game.stats_add("incoming_hits")
+	if god_mode:
+		return  # balance runs: count the hit, change nothing
+	if Game.roll("plating", "H%d" % incoming) < minf(Game.artifact("plating"), Artifacts.PLATING_CAP):
 		Sfx.play("shield")
 		Game.spawn(Explosion.create(position, Color(0.8, 0.8, 0.9), 0.7))
 		_set_invuln(0.6)
@@ -288,6 +307,7 @@ func _take_hit() -> void:
 		_set_invuln(1.0)
 		return
 	Game.lose_life()
+	Game.stats_add("lives_lost")
 	Sfx.play("player_die", 0.0)
 	Game.shake(10.0)
 	Game.spawn(Explosion.create(position, HULL_COLOR, 2.0))

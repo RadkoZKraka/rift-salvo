@@ -30,17 +30,19 @@ func _ready() -> void:
 	layer = 11
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	visible = false
-	offset.y = Game.menu_offset  # centre the 640-tall layout on taller screens
-
 	var bg := ColorRect.new()
 	bg.color = Color(0, 0, 0, 0.75)
-	bg.size = Game.VIEW_SIZE
-	bg.position.y = -Game.menu_offset  # layer is offset; keep the backdrop full-screen
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
+	# 480x640 layout, scaled and centred on any screen; backdrop covers it all.
+	var relayout := func() -> void:
+		Game.fit_menu_layer(self)
+		Game.fit_backdrop(bg)
+	relayout.call()
+	Game.layout_changed.connect(relayout)
 
-	_title = _label(Vector2(0, 95), Vector2(Game.VIEW_SIZE.x, 34), 24, HORIZONTAL_ALIGNMENT_CENTER)
-	_info = _label(Vector2(0, 130), Vector2(Game.VIEW_SIZE.x, 22), 13, HORIZONTAL_ALIGNMENT_CENTER)
+	_title = _label(Vector2(0, 95), Vector2(Game.BASE_SIZE.x, 34), 24, HORIZONTAL_ALIGNMENT_CENTER)
+	_info = _label(Vector2(0, 130), Vector2(Game.BASE_SIZE.x, 22), 13, HORIZONTAL_ALIGNMENT_CENTER)
 
 	for i in 3:
 		var card := Panel.new()
@@ -58,8 +60,8 @@ func _ready() -> void:
 		_names.append(_label(card.position + Vector2(16, 10), Vector2(370, 26), 19, HORIZONTAL_ALIGNMENT_LEFT))
 		_descs.append(_label(card.position + Vector2(16, 42), Vector2(370, 22), 14, HORIZONTAL_ALIGNMENT_LEFT))
 
-	_reroll = _label(Vector2(0, CARD_Y + 3 * (CARD_H + CARD_GAP) + 6), Vector2(Game.VIEW_SIZE.x, 26), 17, HORIZONTAL_ALIGNMENT_CENTER)
-	_help = _label(Vector2(0, 560), Vector2(Game.VIEW_SIZE.x, 22), 13, HORIZONTAL_ALIGNMENT_CENTER)
+	_reroll = _label(Vector2(0, CARD_Y + 3 * (CARD_H + CARD_GAP) + 6), Vector2(Game.BASE_SIZE.x, 26), 17, HORIZONTAL_ALIGNMENT_CENTER)
+	_help = _label(Vector2(0, 560), Vector2(Game.BASE_SIZE.x, 22), 13, HORIZONTAL_ALIGNMENT_CENTER)
 	_help.modulate = Color(0.7, 0.7, 0.75)
 
 
@@ -93,7 +95,7 @@ func open_artifacts() -> void:
 	visible = true
 	_sel = 0
 	_lock = 0.6
-	_offers = Artifacts.roll(3)
+	_offers = Artifacts.roll(3, "artifact_loot", Game.wave_key())
 	_info.text = "Major artifacts are ~3x stronger than the shop's minor ones"
 	_info.modulate = Color(0.8, 0.7, 1.0)
 	_refresh()
@@ -102,8 +104,8 @@ func open_artifacts() -> void:
 ## Testing helper (--autoplay): take a random offer.
 func auto_pick(artifacts: bool = false) -> void:
 	_artifact_mode = artifacts
-	var offers := Artifacts.roll(3) if artifacts else Game.roll_perks(3)
-	_finish(offers.pick_random() if not offers.is_empty() else "")
+	var offers := Artifacts.roll(3, "artifact_loot", Game.wave_key()) if artifacts else Game.roll_perks(3)
+	_finish(offers[Game.pick("auto_pick", Game.wave_key(), 1 if artifacts else 0, offers.size())] if not offers.is_empty() else "")
 
 
 func _reroll_price() -> int:
@@ -145,7 +147,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Touch: tapping a card takes it, tapping the reroll line rerolls.
 func _tap(pos: Vector2) -> void:
-	pos.y -= Game.menu_offset  # screen -> layout coordinates
+	pos = Game.to_menu(pos)  # screen -> layout coordinates
 	for i in _offers.size():
 		if _cards[i].get_rect().has_point(pos):
 			_sel = i
@@ -163,7 +165,7 @@ func _try_reroll() -> void:
 		_info.modulate = Color(1.0, 0.35, 0.35)
 		return
 	_rerolls += 1
-	_offers = Game.roll_perks(3)
+	_offers = Game.roll_perks(3, _rerolls)
 	_info.text = "Credits: %d" % Game.credits
 	_info.modulate = Color(1.0, 0.85, 0.3)
 	_refresh()

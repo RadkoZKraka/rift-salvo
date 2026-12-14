@@ -12,17 +12,49 @@ signal upgrades_changed
 signal perks_changed
 signal shake_requested(strength: float)
 
-## Base design size. The playfield keeps this width; on taller screens (phones) the
-## height grows to fill the screen (stretch aspect "expand"), so read VIEW_SIZE, not this.
+## Menu / UI design size: shop, draft, pause and title screens are 480x640 layouts
+## that Game scales and centres on any screen (fit_menu_layer, to_menu).
 const BASE_SIZE := Vector2(480, 640)
-## Actual playfield size in game units, set at startup from the window shape.
-var VIEW_SIZE := BASE_SIZE
-## Notch / home-indicator insets in game units (0 on desktop).
+
+# --- battlefield ------------------------------------------------------------------
+# One battlefield model for every device: the logical HEIGHT is constant (so
+# bullet travel times, dives and coin fall times are the same everywhere) and the
+# WIDTH follows the screen's aspect ratio, clamped. S = width / REF_W scales enemy
+# populations (WaveManager.population_for); nothing about the player changes.
+## Reference battlefield: iPhone 16 Pro portrait (1206x2622 px -> 480 x 1043.6 units,
+## the size the game used on that phone before this model).
+const REF_W := 480.0
+const FIELD_H := 1044.0
+## Width limits (S = 0.75 .. 5.0). Beyond them the field is letterboxed, so no window
+## shape can make populations unbounded; 5.0 is the population cap balance assumes.
+const MIN_FIELD_W := 360.0
+const MAX_FIELD_W := 2400.0
+## Seconds a window size must stay put before the battlefield is transformed.
+const RESIZE_DEBOUNCE := 0.25
+## Current battlefield size in game units (width varies, height = FIELD_H).
+var VIEW_SIZE := Vector2(REF_W, FIELD_H)
+## Safe-area insets (notch, home indicator, rounded corners) in battlefield units.
 var safe_top := 0.0
 var safe_bottom := 0.0
-## Vertical offset that centres a BASE_SIZE-tall menu on the current screen.
-var menu_offset := 0.0
-const SAVE_PATH := "user://save.cfg"
+var safe_left := 0.0
+var safe_right := 0.0
+## UI transform: menus/HUD are scaled by ui_scale; a 480x640 menu's top-left sits at
+## menu_origin (battlefield/viewport coordinates).
+var ui_scale := 1.0
+var menu_origin := Vector2.ZERO
+## Tests / --balance / --field-width=N: force a battlefield width (ignores the window).
+var field_override_w := -1.0
+var _resize_left := -1.0
+
+## Emitted after the screen layout (UI scale, safe area, field size) changed.
+signal layout_changed
+## Emitted after the battlefield width changed mid-run (old and new width).
+signal battlefield_transformed(old_w: float, new_w: float)
+## Called (if set) with (old_w, new_w) after VIEW_SIZE changed and before
+## layout_changed, at a physics-tick boundary: WaveManager transforms the battle.
+var battlefield_hook: Callable
+## Save files. Automated tests pass --test-saves so they never touch the player's saves.
+var SAVE_PATH := "user://save.cfg"
 const START_LIVES := 3
 const MAX_LIVES := 9
 const EXTRA_LIFE_EVERY := 30000
@@ -39,13 +71,39 @@ const MAX_MAGNET := 3
 const MAX_SPEED := 4
 
 const SLOT_COUNT := 3
-const SLOT_PATH := "user://slot_%d.cfg"
-## Daily run: one fixed seed for now (same waves/perks/drops every time).
+var SLOT_PATH := "user://slot_%d.cfg"
+## Daily run: one fixed seed for now. It fixes the run's procedural opportunities
+## (draft offers, drops, artifact offers, wave patterns); it is not a replay of the
+## player's whole run, which also depends on how they play.
 const DAILY_SEED := 20261214
+
+## Version of the rules that turn a seed into a run (DetRng algorithm, event keys,
+## wave generation). Bump it whenever the same seed would produce different
+## opportunities; saves from another ruleset are loaded as "migrated" (see load_run).
+const RULESET_VERSION := 1
+## Seed of the current run: every gameplay decision is DetRng.roll(run_seed, ...).
+var run_seed := 0
+## Seed typed in the menu for the next new run (-1 = random).
+var pending_seed := -1
+## Set when the run was loaded from a save made without a seed or with another
+## ruleset: progression is kept, but its opportunities are not the original run's.
+var seed_migrated := false
+## Run-scoped logical counters (persisted in saves): "attack" = player volleys,
+## "incoming" = hits that reached the player. They key per-event rolls.
+var counters := {}
+## Cosmetic randomness only (particles, shake, starfield, coin spin). Never used for
+## gameplay, so effects and options can't change a seed's outcomes.
+var fx := RandomNumberGenerator.new()
+## Measurements for tests and --balance (not saved): see stats_add().
+var stats := {}
+## Debug overlay (seed, battlefield, S, logical/physical counts, hp): F3, tapping
+## SEED in the pause menu, or --debug-overlay.
+var debug_overlay := false
 
 ## Touch: on-screen pause button (top-left, under the score). Touches that start here
 ## don't steer the ship. Moved down by safe_top at startup.
 var pause_rect := Rect2(0, 30, 64, 44)
+const PAUSE_RECT_BASE := Rect2(0, 30, 64, 44)
 
 var score := 0
 var high_score := 0
@@ -93,11 +151,34 @@ var touch_ui := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	process_priority = -200  # resizes apply first in a tick, before hits or movement
+	fx.randomize()
+	if "--test-saves" in OS.get_cmdline_user_args():
+		SAVE_PATH = "user://test_save.cfg"
+		SLOT_PATH = "user://test_slot_%d.cfg"
 	touch_ui = DisplayServer.is_touchscreen_available() or "--touch-ui" in OS.get_cmdline_user_args()
 	_setup_input()
 	_load_high_score()
+	debug_overlay = "--debug-overlay" in OS.get_cmdline_user_args()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--field-width="):
+			field_override_w = clampf(arg.trim_prefix("--field-width=").to_float(), MIN_FIELD_W, MAX_FIELD_W)
 	_fit_window_to_screen()
-	_update_view_size()
+	_apply_layout()
+	get_tree().root.size_changed.connect(func() -> void: _resize_left = RESIZE_DEBOUNCE)
+	if OS.has_feature("mobile") or "--print-layout" in OS.get_cmdline_user_args():
+		print("[layout] window %s -> battlefield %s, S %.3f, safe t%.0f b%.0f l%.0f r%.0f" % [
+			DisplayServer.window_get_size(), VIEW_SIZE, spatial_factor(), safe_top, safe_bottom, safe_left, safe_right])
+
+
+func _physics_process(delta: float) -> void:
+	# Window resizes are applied here: debounced, and at the start of a physics tick
+	# (Game is the first node in the tree), never in the middle of combat resolution.
+	if _resize_left > 0.0:
+		_resize_left -= delta
+		if _resize_left <= 0.0:
+			_resize_left = -1.0
+			_apply_layout()
 
 
 func reset() -> void:
@@ -117,6 +198,9 @@ func reset() -> void:
 	perks.clear()
 	artifacts.clear()
 	power_bonus = 0.0
+	counters.clear()
+	stats.clear()
+	seed_migrated = false
 	_next_extra_life = EXTRA_LIFE_EVERY
 	score_changed.emit(score)
 	lives_changed.emit(lives)
@@ -126,6 +210,33 @@ func reset() -> void:
 	high_score_changed.emit(high_score)
 	upgrades_changed.emit()
 	perks_changed.emit()
+
+
+# --- deterministic rolls ----------------------------------------------------
+
+## Keyed gameplay roll in [0, 1) for the current run's seed. See DetRng.
+func roll(domain: String, event_id: String, index: int = 0) -> float:
+	return DetRng.roll(run_seed, domain, event_id, index)
+
+
+func pick(domain: String, event_id: String, index: int, count: int) -> int:
+	return DetRng.pick(run_seed, domain, event_id, index, count)
+
+
+func stats_add(key: String, amount: float = 1.0) -> void:
+	stats[key] = stats.get(key, 0.0) + amount
+
+
+## "L<loop>_W<wave>": prefix of every wave-scoped event id (NG+ safe).
+func wave_key() -> String:
+	return "L%d_W%d" % [loop, wave]
+
+
+## Next value of a run-scoped logical counter (0, 1, 2, ...).
+func next_count(counter: String) -> int:
+	var n: int = counters.get(counter, 0)
+	counters[counter] = n + 1
+	return n
 
 
 ## 0.0 at wave 1, 1.0 at wave MAX_WAVE. Drives the whole difficulty curve.
@@ -151,7 +262,9 @@ func add_score(points: int) -> void:
 
 ## Gains are boosted by the "greed" perk.
 func add_credits(amount: int) -> void:
-	credits += int(amount * (1.0 + 0.5 * perk("greed") + artifact("salvage")))
+	var gain := int(amount * (1.0 + 0.5 * perk("greed") + artifact("salvage")))
+	stats_add("credits_earned", gain)
+	credits += gain
 	credits_changed.emit(credits)
 
 
@@ -191,6 +304,12 @@ func notify_upgrades() -> void:
 ## How far coins and pickups get pulled in from (0 = no magnet).
 func magnet_radius() -> float:
 	return [0.0, 55.0, 85.0, 120.0][clampi(magnet_level, 0, MAX_MAGNET)] + artifact("lodestone")
+
+
+## Battlefield width / reference width (480). Enemy populations scale with it;
+## player stats never do.
+func spatial_factor() -> float:
+	return VIEW_SIZE.x / BASE_SIZE.x
 
 
 ## Speed the magnet pulls things in at (px/s).
@@ -249,14 +368,18 @@ func use_perk(id: String) -> bool:
 	return true
 
 
-## Up to `count` random perk ids that are not maxed yet.
-func roll_perks(count: int) -> Array[String]:
-	var pool: Array[String] = []
+## Up to `count` perk ids that are not maxed yet, chosen by the seed for this
+## draft (wave_key) and reroll number. The pool is sorted so the result never
+## depends on dictionary order.
+func roll_perks(count: int, reroll: int = 0) -> Array[String]:
+	var pool: Array = []
 	for id: String in Perks.DEFS:
 		if perk(id) < Perks.DEFS[id]["max"]:
 			pool.append(id)
-	pool.shuffle()
-	return pool.slice(0, count)
+	pool.sort()
+	var out: Array[String] = []
+	out.assign(DetRng.shuffled(pool, run_seed, "perk_draft", "%s_R%d" % [wave_key(), reroll]).slice(0, count))
+	return out
 
 
 func perk_summary() -> String:
@@ -277,32 +400,89 @@ func toggle_fullscreen() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 
-## Reads the playfield size and safe-area insets from the window (call once at startup;
-## nodes lay themselves out from these in _ready).
-func _update_view_size() -> void:
-	var size := get_viewport().get_visible_rect().size
-	VIEW_SIZE = Vector2(BASE_SIZE.x, maxf(BASE_SIZE.y, roundf(size.y * BASE_SIZE.x / size.x)))
-	menu_offset = (VIEW_SIZE.y - BASE_SIZE.y) / 2.0
+## Battlefield width for a window of this pixel size: constant height, width from
+## the aspect ratio, clamped to [MIN_FIELD_W, MAX_FIELD_W].
+static func field_width_for(win: Vector2) -> float:
+	if win.x <= 0.0 or win.y <= 0.0:
+		return REF_W
+	return clampf(roundf(FIELD_H * win.x / win.y), MIN_FIELD_W, MAX_FIELD_W)
+
+
+## Forces a battlefield width (tests, --balance); <= 0 returns to the window's.
+func set_field_width(w: float) -> void:
+	field_override_w = clampf(w, MIN_FIELD_W, MAX_FIELD_W) if w > 0.0 else -1.0
+	_apply_layout()
+
+
+## Reads the window, sets the battlefield size, safe area and UI transform, and
+## (if the width changed) transforms the running battle. Idempotent.
+func _apply_layout() -> void:
+	var root := get_tree().root
+	var win := Vector2(DisplayServer.window_get_size()) if DisplayServer.get_name() != "headless" \
+			else Vector2(REF_W, FIELD_H)
+	var w := field_override_w if field_override_w > 0.0 else field_width_for(win)
+	var old_w := VIEW_SIZE.x
+	VIEW_SIZE = Vector2(w, FIELD_H)
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+	root.content_scale_size = Vector2i(roundi(w), roundi(FIELD_H))
+	# Safe area: screen pixels -> battlefield units (after the KEEP letterbox).
+	safe_top = 0.0
+	safe_bottom = 0.0
+	safe_left = 0.0
+	safe_right = 0.0
 	if OS.has_feature("mobile"):
-		var win := Vector2(DisplayServer.window_get_size())
+		var k := minf(win.x / w, win.y / FIELD_H)
+		var box := (win - VIEW_SIZE * k) / 2.0
 		var safe := Rect2(DisplayServer.get_display_safe_area())
-		var scale := VIEW_SIZE.x / win.x
-		safe_top = maxf(0.0, safe.position.y) * scale
-		safe_bottom = maxf(0.0, win.y - safe.end.y) * scale
-	pause_rect.position.y += safe_top
+		safe_top = maxf(0.0, safe.position.y - box.y) / k
+		safe_bottom = maxf(0.0, win.y - safe.end.y - box.y) / k
+		safe_left = maxf(0.0, safe.position.x - box.x) / k
+		safe_right = maxf(0.0, win.x - safe.end.x - box.x) / k
+	ui_scale = minf(VIEW_SIZE.x / BASE_SIZE.x, VIEW_SIZE.y / BASE_SIZE.y)
+	menu_origin = (VIEW_SIZE - BASE_SIZE * ui_scale) / 2.0
+	pause_rect = Rect2(Vector2(safe_left, safe_top) + PAUSE_RECT_BASE.position * ui_scale, PAUSE_RECT_BASE.size * ui_scale)
+	if not is_equal_approx(old_w, w):
+		if battlefield_hook.is_valid():
+			battlefield_hook.call(old_w, w)
+		battlefield_transformed.emit(old_w, w)
+	layout_changed.emit()
 
 
-## Opens the window as large as the screen allows, keeping the 3:4 shape.
+## Puts a 480x640 menu layer at the UI scale, centred on the screen.
+func fit_menu_layer(layer: CanvasLayer) -> void:
+	layer.scale = Vector2.ONE * ui_scale
+	layer.offset = menu_origin
+
+
+## A full-screen backdrop inside a fitted menu layer.
+func fit_backdrop(bg: Control) -> void:
+	bg.position = -menu_origin / ui_scale
+	bg.size = VIEW_SIZE / ui_scale
+
+
+## Screen (viewport) position -> menu layout coordinates (480x640 space).
+func to_menu(pos: Vector2) -> Vector2:
+	return (pos - menu_origin) / ui_scale
+
+
+## Desktop window: as tall as the screen allows, in the reference portrait shape
+## (S = 1). --phone previews a 390x844 phone, --landscape an 844x390 one; the
+## window can then be resized freely (the battlefield follows it).
 func _fit_window_to_screen() -> void:
 	if DisplayServer.get_name() == "headless" or "--write-movie" in OS.get_cmdline_args() \
 			or OS.has_feature("mobile"):
 		return
 	var screen := DisplayServer.screen_get_usable_rect()
-	var h := int(screen.size.y * 0.92)
-	var shape := BASE_SIZE
+	var shape := Vector2(REF_W, FIELD_H)
 	if "--phone" in OS.get_cmdline_user_args():
-		shape = Vector2(390, 844)  # preview an iPhone-shaped screen on desktop
+		shape = Vector2(390, 844)
+	elif "--landscape" in OS.get_cmdline_user_args():
+		shape = Vector2(844, 390)
+	var h := int(screen.size.y * 0.92)
 	var size := Vector2i(int(h * shape.x / shape.y), h)
+	if size.x > screen.size.x * 0.95:
+		size = Vector2i(int(screen.size.x * 0.95), int(screen.size.x * 0.95 * shape.y / shape.x))
 	DisplayServer.window_set_size(size)
 	DisplayServer.window_set_position(screen.position + (screen.size - size) / 2)
 
@@ -383,12 +563,23 @@ func save_run() -> void:
 	cfg.set_value("run", "artifacts", artifacts)
 	cfg.set_value("run", "power_bonus", power_bonus)
 	cfg.set_value("run", "next_extra_life", _next_extra_life)
+	cfg.set_value("run", "seed", run_seed)
+	cfg.set_value("run", "ruleset", RULESET_VERSION)
+	cfg.set_value("run", "seed_migrated", seed_migrated)
+	cfg.set_value("run", "counters", counters)
 	cfg.set_value("run", "saved_at", Time.get_unix_time_from_system())
 	cfg.save(SLOT_PATH % slot)
 
 
 ## Restores a saved run into the current state. The saved wave is replayed from
 ## its start, so `wave` is set one lower (WaveManager advances it).
+##
+## Seed migration policy: a save is only "the same seeded run" if it stores a seed
+## AND was made with the current RULESET_VERSION. Otherwise its progression (wave,
+## upgrades, perks, artifacts, credits...) is kept, it keeps its seed if it has one
+## (a fresh random seed if not), and the run is flagged seed_migrated: the pause
+## menu shows "(migrated)" and nothing claims the rest of the run matches the
+## original. The flag is saved, so it stays on for the rest of that run.
 func load_run(i: int) -> bool:
 	var cfg := ConfigFile.new()
 	if cfg.load(SLOT_PATH % i) != OK:
@@ -409,6 +600,11 @@ func load_run(i: int) -> bool:
 	artifacts = cfg.get_value("run", "artifacts", {})
 	power_bonus = float(cfg.get_value("run", "power_bonus", 0.0))
 	_next_extra_life = int(cfg.get_value("run", "next_extra_life", EXTRA_LIFE_EVERY))
+	counters = cfg.get_value("run", "counters", {})
+	var saved_seed: Variant = cfg.get_value("run", "seed", null)
+	run_seed = int(saved_seed) if saved_seed != null else DetRng.random_seed()
+	seed_migrated = bool(cfg.get_value("run", "seed_migrated", false)) or saved_seed == null \
+			or int(cfg.get_value("run", "ruleset", 0)) != RULESET_VERSION
 	score_changed.emit(score)
 	lives_changed.emit(lives)
 	wave_changed.emit(wave)
@@ -428,6 +624,7 @@ func slot_info(i: int) -> Dictionary:
 		"wave": int(cfg.get_value("run", "wave", 1)),
 		"loop": int(cfg.get_value("run", "loop", 0)),
 		"score": int(cfg.get_value("run", "score", 0)),
+		"seed": int(cfg.get_value("run", "seed", -1)),
 		"saved_at": float(cfg.get_value("run", "saved_at", 0.0)),
 	}
 
