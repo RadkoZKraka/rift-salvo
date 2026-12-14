@@ -3,7 +3,7 @@ extends Area2D
 ## An alien: flies in along a curve, holds a formation slot, dives at the player.
 
 enum Kind { GRUNT, SHOOTER, TANK }
-enum State { WAITING, ENTERING, FORMATION, DIVING, RETURNING }
+enum State { WAITING, ENTERING, FORMATION, WARNING, DIVING, RETURNING }
 
 var kind: Kind = Kind.GRUNT
 var state: State = State.WAITING
@@ -30,6 +30,11 @@ var _anim := 0.0
 var _shots_left := 0
 var _next_shot_t := 0.0
 var _bullet_speed := 200.0
+## Dive telegraph: the enemy shakes with a red "!" for this long before diving.
+const WARN_TIME := 0.6
+var _warn := 0.0
+var _dive_target_x := 0.0
+var _dive_duration := 1.0
 
 
 func setup(k: Kind, slot_offset: Vector2, mgr: WaveManager, delay: float,
@@ -116,6 +121,13 @@ func _process(delta: float) -> void:
 				state = State.FORMATION
 		State.FORMATION:
 			position = manager.slot_position(slot)
+		State.WARNING:
+			var home := manager.slot_position(slot) if manager and not kamikaze else position
+			_warn -= delta
+			position = home + Vector2(sin(_anim * 60.0) * 2.5, 0.0)
+			if _warn <= 0.0:
+				position = home
+				_begin_dive()
 		State.DIVING:
 			_advance_path(delta, _p3)
 			if _shots_left > 0 and _t >= _next_shot_t:
@@ -145,7 +157,21 @@ func is_in_formation() -> bool:
 	return state == State.FORMATION
 
 
+## Telegraphs, then dives at target_x (see _begin_dive).
 func start_dive(target_x: float, duration: float) -> void:
+	_dive_target_x = target_x
+	_dive_duration = duration
+	_warn = WARN_TIME * (0.6 if kamikaze else 1.0)
+	state = State.WARNING
+
+
+func is_diving() -> bool:
+	return state == State.DIVING
+
+
+func _begin_dive() -> void:
+	var target_x := _dive_target_x
+	var duration := _dive_duration
 	var w := Game.VIEW_SIZE.x
 	var h := Game.VIEW_SIZE.y
 	var side := 1.0 if position.x < w / 2.0 else -1.0
@@ -194,7 +220,8 @@ func _die() -> void:
 	Game.add_score(points * (2 if diving else 1))
 	Game.spawn(Explosion.create(position, color, 1.6 if kind == Kind.TANK else 1.0))
 	Game.shake(6.0 if kind == Kind.TANK else 2.5)
-	Game.add_credits(maxi(1, int(points / 20.0)))
+	if not kamikaze:
+		Coin.burst(position, maxi(1, int(points / 20.0)), 3)
 	var drop_chance := 0.03
 	match kind:
 		Kind.SHOOTER:
@@ -230,7 +257,22 @@ func _on_area_entered(area: Area2D) -> void:
 
 
 func _draw() -> void:
+	var dmg := 1.0 - float(hp) / max_hp
+	if state == State.WARNING:
+		# Red warning ring and "!" before a dive.
+		var blink := 0.5 + 0.5 * sin(_anim * 30.0)
+		draw_arc(Vector2.ZERO, radius + 6.0, 0.0, TAU, 24, Color(1.0, 0.15, 0.15, 0.5 + 0.5 * blink), 2.5)
+		var font := ThemeDB.fallback_font
+		draw_set_transform(Vector2.ZERO, -rotation)
+		draw_string(font, Vector2(-4, -radius - 8), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1.0, 0.3, 0.25, 0.6 + 0.4 * blink))
+		draw_set_transform(Vector2.ZERO, 0.0)
+	elif state == State.DIVING:
+		# Red streak behind a diving enemy (local -y is behind while it flies).
+		draw_colored_polygon(PackedVector2Array([Vector2(-radius * 0.7, -4), Vector2(radius * 0.7, -4), Vector2(0, -radius * 3.2)]), Color(1.0, 0.2, 0.15, 0.45))
+		draw_arc(Vector2.ZERO, radius + 4.0, 0.0, TAU, 20, Color(1.0, 0.25, 0.2, 0.7), 1.5)
 	var c := Color.WHITE if _flash > 0.0 else color
+	if dmg > 0.0 and _flash <= 0.0:
+		c = c.lerp(Color(0.45, 0.2, 0.25), 0.45 * dmg + 0.15)
 	var dark := c.darkened(0.35)
 	match kind:
 		Kind.GRUNT:
@@ -257,6 +299,17 @@ func _draw() -> void:
 			draw_colored_polygon(inner, c)
 			draw_rect(Rect2(-2.5, 8, 5, 9), c.lightened(0.2))
 			# Damage cracks: darker core as hp drops.
-			var dmg := 1.0 - float(hp) / max_hp
 			if dmg > 0.0:
 				draw_circle(Vector2.ZERO, 5.0, Color(0.2, 0.05, 0.0, 0.8 * dmg))
+	if dmg > 0.0:
+		# Hit marks: cracks, a spark and a small hp bar under the ship.
+		var crack := Color(0.1, 0.0, 0.0, 0.9)
+		draw_polyline(PackedVector2Array([Vector2(-6, -5), Vector2(-1, -1), Vector2(-3, 4), Vector2(2, 8)]), crack, 1.5)
+		draw_polyline(PackedVector2Array([Vector2(7, -3), Vector2(2, 1), Vector2(5, 5)]), crack, 1.2)
+		if fmod(_anim, 0.5) < 0.12:
+			draw_circle(Vector2(randf_range(-6, 6), randf_range(-6, 6)), 1.8, Color(1.0, 0.8, 0.3))
+		draw_set_transform(Vector2.ZERO, -rotation)
+		var bw := radius * 2.0
+		draw_rect(Rect2(-bw / 2.0, radius + 4.0, bw, 3.0), Color(0.15, 0.0, 0.0, 0.8))
+		draw_rect(Rect2(-bw / 2.0, radius + 4.0, bw * (1.0 - dmg), 3.0), Color(1.0, 0.35, 0.3))
+		draw_set_transform(Vector2.ZERO, 0.0)

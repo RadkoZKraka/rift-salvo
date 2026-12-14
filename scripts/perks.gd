@@ -9,7 +9,6 @@ const DEFS := {
 	"drone": {"name": "Wingman Drone", "desc": "A drone flies beside you and shoots", "max": 2},       # Player
 	"explosive": {"name": "Volatile Hulls", "desc": "Killed enemies blast their neighbours", "max": 3}, # Enemy
 	"crit": {"name": "Critical Shots", "desc": "+10% chance for triple damage", "max": 3},            # Player
-	"magnet": {"name": "Tractor Beam", "desc": "Nearby pickups fly to your ship", "max": 2},          # PowerUp
 	"greed": {"name": "Salvage Rights", "desc": "+50% credits from everything", "max": 3},            # Game
 	"lucky": {"name": "Lucky Star", "desc": "+50% pickup drop chance", "max": 3},                     # Enemy
 	"regen": {"name": "Shield Recharger", "desc": "+1 shield charge after every wave", "max": 1},     # WaveManager

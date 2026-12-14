@@ -184,7 +184,7 @@ func _dying(delta: float) -> void:
 		Game.spawn(Explosion.create(position, Color.WHITE, 4.0))
 		Game.shake(18.0)
 		Game.add_score(5000 * tier)
-		Game.add_credits(150 * tier)
+		Coin.burst(position, 150 * tier, 16)
 		Game.spawn(PowerUp.create(position, PowerUp.Kind.POWER))
 		Game.spawn(PowerUp.create(position + Vector2(30, 0), PowerUp.Kind.CREDITS))
 		queue_free()

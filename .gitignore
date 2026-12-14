@@ -3,3 +3,6 @@
 /android/
 .DS_Store
 *.uid.tmp
+
+# Exported builds (Xcode project etc.)
+build/

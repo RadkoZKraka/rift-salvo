@@ -1,15 +1,17 @@
 extends Node2D
-## Root of the game: builds the scene tree, runs title / playing / shop / game-over flow.
+## Root of the game: builds the scene tree, runs menu / playing / shop / game-over flow.
 ##
 ## Command-line options (after `--`):
 ##   --autoplay       start at once with an auto-firing ship; shops auto-buy (for testing)
 ##   --wave=N         start at wave N (e.g. --wave=10 for the first boss)
-##   --skip-title     skip the title screen
+##   --skip-title     skip the menu (new run, no save slot)
+##   --daily          start the daily run straight away
 ##   --shop           open the shop right after starting (with --credits=N to test buying)
+##   --phone          desktop window shaped like an iPhone (tall playfield preview)
+##   --touch-ui       show touch hints and the pause button on desktop (mouse acts as touch)
 
 enum Mode { TITLE, PLAYING, DRAFT, SHOP, GAME_OVER }
 
-const TITLE_TEXT := "R I F T   S A L V O\n\n\nENTER - start\n\nArrows / WASD - move\nSPACE - fire\nP / ESC - pause\nF11 / Alt+Enter - fullscreen"
 
 var mode: Mode = Mode.TITLE
 var world: Node2D
@@ -17,6 +19,7 @@ var wave_manager: WaveManager
 var hud: Hud
 var shop: Shop
 var draft: PerkDraft
+var menu: MainMenu
 var camera: Camera2D
 
 var _shake := 0.0
@@ -64,8 +67,15 @@ func _ready() -> void:
 	add_child(shop)
 	draft = PerkDraft.new()
 	add_child(draft)
+	menu = MainMenu.new()
+	add_child(menu)
+	hud.wave_manager = wave_manager
 
 	wave_manager.wave_started.connect(_on_wave_started)
+	wave_manager.intermission_started.connect(hud.show_intermission)
+	wave_manager.intermission_started.connect(func(_n: int, _b: bool, _d: float, _c: int) -> void: Game.save_run())
+	menu.slot_chosen.connect(func(i: int) -> void: _start_game(true, i))
+	menu.daily_chosen.connect(func() -> void: _start_game(true, -1, true))
 	wave_manager.shop_requested.connect(_on_checkpoint)
 	shop.closed.connect(_on_shop_closed)
 	draft.picked.connect(func(_id: String) -> void: _after_draft.call())
@@ -75,10 +85,12 @@ func _ready() -> void:
 		_start_game(false)
 		Game.add_credits(_debug_credits)
 		_open_shop()
+	elif "--daily" in OS.get_cmdline_user_args():
+		_start_game(true, -1, true)
 	elif _autoplay or "--skip-title" in OS.get_cmdline_user_args():
 		_start_game()
 	else:
-		_show_title()
+		_show_menu()
 
 
 func _process(delta: float) -> void:
@@ -91,40 +103,81 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	var tap := event is InputEventScreenTouch and (event as InputEventScreenTouch).pressed
+	if tap:
+		var pos := (event as InputEventScreenTouch).position
+		if mode == Mode.PLAYING and get_tree().paused and hud.quit_rect().has_point(pos):
+			_quit_to_menu()
+		elif mode == Mode.PLAYING and (get_tree().paused or Game.pause_rect.has_point(pos)):
+			_toggle_pause()  # pause button, or tap anywhere else to resume
+		elif mode == Mode.GAME_OVER and _input_lock <= 0.0:
+			_show_menu()
+		return
 	if event.is_action_pressed("fullscreen"):
 		Game.toggle_fullscreen()
 		get_viewport().set_input_as_handled()
+	elif mode == Mode.PLAYING and get_tree().paused and event is InputEventKey \
+			and (event as InputEventKey).pressed and (event as InputEventKey).physical_keycode == KEY_Q:
+		_quit_to_menu()
 	elif mode == Mode.PLAYING and event.is_action_pressed("pause"):
 		_toggle_pause()
-	elif (mode == Mode.TITLE or mode == Mode.GAME_OVER) and _input_lock <= 0.0 \
-			and event.is_action_pressed("start"):
-		_start_game()
+	elif mode == Mode.GAME_OVER and _input_lock <= 0.0 and event.is_action_pressed("start"):
+		_show_menu()
 
 
-func _show_title() -> void:
+func _show_menu() -> void:
 	mode = Mode.TITLE
-	hud.set_gameplay_labels_visible(false)
-	hud.show_message(TITLE_TEXT, 0.0, 20)
-
-
-## with_draft: open the starting perk draft before wave 1 (normal runs).
-func _start_game(with_draft: bool = true) -> void:
 	get_tree().paused = false
+	wave_manager.reset()
+	for child in world.get_children():
+		child.queue_free()
+	hud.set_gameplay_labels_visible(false)
+	hud.hide_intermission_now()
+	hud.show_message("")
+	menu.open()
+
+
+## Leaves a paused run; its slot keeps the autosave from the start of this wave.
+func _quit_to_menu() -> void:
+	Game.save_high_score()
+	hud.set_quit_button_visible(false)
+	_show_menu()
+
+
+## with_draft: open the starting perk draft before wave 1 (new runs).
+## save_slot: resume that slot if it has a save, else start a new run saved there.
+## daily: fixed-seed run without saving.
+func _start_game(with_draft: bool = true, save_slot: int = -1, daily: bool = false) -> void:
+	get_tree().paused = false
+	menu.close()
+	hud.hide_intermission_now()
 	for child in world.get_children():
 		child.queue_free()
 	Game.reset()
-	Game.set_wave(_start_wave - 1)
+	if daily:
+		Game.daily = true
+		seed(Game.DAILY_SEED)
+	else:
+		randomize()
+	var resumed := save_slot >= 0 and Game.load_run(save_slot)
+	if not resumed:
+		Game.slot = save_slot
+		Game.set_wave(_start_wave - 1)
 	hud.set_gameplay_labels_visible(true)
 	hud.show_message("")
+	if resumed:
+		with_draft = false  # perks come from the save
 
 	var player := Player.new()
-	player.position = Vector2(Game.VIEW_SIZE.x / 2.0, Game.VIEW_SIZE.y - 60.0)
+	player.position = Vector2(Game.VIEW_SIZE.x / 2.0, Game.VIEW_SIZE.y - 60.0 - Game.safe_bottom)
 	player.autopilot = _autoplay
 	player.destroyed.connect(_on_player_destroyed)
 	world.add_child(player)
 
 	if with_draft:
 		_open_draft(_begin_waves)
+	elif resumed:
+		_begin_waves()
 	else:
 		wave_manager.reset()
 		wave_manager.active = true
@@ -184,16 +237,23 @@ func _on_shop_closed() -> void:
 func _toggle_pause() -> void:
 	var tree := get_tree()
 	tree.paused = not tree.paused
-	hud.show_message("PAUSED\n\n" + Game.perk_summary() if tree.paused else "", 0.0, 20)
+	var keys := "\n\n\nTAP to resume" if Game.touch_ui else "\n\n\nP / ESC - resume    Q - quit to menu"
+	hud.set_quit_button_visible(tree.paused)
+	if Game.slot >= 0:
+		keys += "\n(progress saved at the start of this wave)"
+	hud.show_message("PAUSED\n\n" + Game.perk_summary() + keys if tree.paused else "", 0.0, 20)
 
 
 func _on_player_destroyed() -> void:
 	mode = Mode.GAME_OVER
 	_input_lock = 1.5
 	Game.save_high_score()
+	Game.delete_slot(Game.slot)  # the run is over: free its slot
 	await get_tree().create_timer(1.5).timeout
 	if mode == Mode.GAME_OVER:
 		var reached := "Wave %d" % Game.wave
 		if Game.loop > 0:
 			reached += "  (NG+%d)" % Game.loop
-		hud.show_message("GAME OVER\n\nScore %d\n%s\nBest %d\n\nENTER - play again" % [Game.score, reached, Game.high_score], 0.0, 24)
+		var best := Game.daily_best if Game.daily else Game.high_score
+		var title := "DAILY RUN OVER" if Game.daily else "GAME OVER"
+		hud.show_message("%s\n\nScore %d\n%s\nBest %d\n\n%s - menu" % [title, Game.score, reached, best, "TAP" if Game.touch_ui else "ENTER"], 0.0, 24)

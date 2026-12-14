@@ -24,6 +24,8 @@ Game="*res://scripts/game.gd"
 window/size/viewport_width=480
 window/size/viewport_height=640
 window/stretch/mode="canvas_items"
+window/stretch/aspect="keep_width"
+window/handheld/orientation=1
 
 [gui]
 
@@ -31,6 +33,7 @@ common/auto_focus_strategy=1
 
 [input_devices]
 
+pointing/emulate_touch_from_mouse=true
 joypads/ignore_joypad_on_unfocused_application=true
 
 [physics]
@@ -39,6 +42,7 @@ joypads/ignore_joypad_on_unfocused_application=true
 
 [rendering]
 
+textures/vram_compression/import_etc2_astc=true
 rendering_device/driver.windows="d3d12"
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"

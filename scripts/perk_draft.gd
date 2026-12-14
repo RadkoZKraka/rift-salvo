@@ -26,10 +26,12 @@ func _ready() -> void:
 	layer = 11
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	visible = false
+	offset.y = Game.menu_offset  # centre the 640-tall layout on taller screens
 
 	var bg := ColorRect.new()
 	bg.color = Color(0, 0, 0, 0.75)
 	bg.size = Game.VIEW_SIZE
+	bg.position.y = -Game.menu_offset  # layer is offset; keep the backdrop full-screen
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
 
@@ -56,7 +58,7 @@ func _ready() -> void:
 
 	_reroll = _label(Vector2(0, CARD_Y + 3 * (CARD_H + CARD_GAP) + 6), Vector2(Game.VIEW_SIZE.x, 26), 17, HORIZONTAL_ALIGNMENT_CENTER)
 	var help := _label(Vector2(0, 560), Vector2(Game.VIEW_SIZE.x, 22), 13, HORIZONTAL_ALIGNMENT_CENTER)
-	help.text = "UP / DOWN - select    SPACE / ENTER - take"
+	help.text = "TAP a perk to take it" if Game.touch_ui else "UP / DOWN - select    SPACE / ENTER - take"
 	help.modulate = Color(0.7, 0.7, 0.75)
 
 
@@ -97,6 +99,12 @@ func _process(delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not _open or _lock > 0.0:
 		return
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed:
+			_tap(t.position)
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("move_up"):
 		_sel = wrapi(_sel - 1, 0, _option_count())
 		_refresh()
@@ -111,6 +119,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	else:
 		return
 	get_viewport().set_input_as_handled()
+
+
+## Touch: tapping a card takes it, tapping the reroll line rerolls.
+func _tap(pos: Vector2) -> void:
+	pos.y -= Game.menu_offset  # screen -> layout coordinates
+	for i in _offers.size():
+		if _cards[i].get_rect().has_point(pos):
+			_sel = i
+			_finish(_offers[i])
+			return
+	if absf(pos.y - (_reroll.position.y + 13.0)) < 24.0:
+		_sel = _offers.size()
+		_refresh()
+		_try_reroll()
 
 
 func _try_reroll() -> void:

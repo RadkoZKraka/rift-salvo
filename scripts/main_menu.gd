@@ -1,0 +1,214 @@
+class_name MainMenu
+extends CanvasLayer
+## Title menu: CONTINUE (newest save), PLAY (pick one of Game.SLOT_COUNT slots:
+## empty = new run, saved = resume) and DAILY RUN (fixed seed, no saving).
+## Keyboard/gamepad: up/down + start/fire, ESC = back. Touch: tap a row.
+
+signal slot_chosen(slot: int)  # resume if the slot has a save, else a new run
+signal daily_chosen
+
+enum Screen { ROOT, SLOTS }
+
+const ROW_Y := 250.0
+const ROW_H := 58.0
+const ROW_X := 60.0
+const ROW_W := 360.0
+
+var _screen := Screen.ROOT
+var _items: Array[Dictionary] = []  # {id, text, sub, enabled}
+var _sel := 0
+var _rows: Array[Panel] = []
+var _row_styles: Array[StyleBoxFlat] = []
+var _row_text: Array[Label] = []
+var _row_sub: Array[Label] = []
+var _subtitle: Label
+var _hint: Label
+var _lock := 0.0
+var _open := false
+## "< BACK" button in the top-left corner of the slot screen (layer coordinates).
+var _back_btn: Panel
+
+
+func _ready() -> void:
+	layer = 12
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	visible = false
+	offset.y = Game.menu_offset
+
+	var title := _label(Vector2(0, 110), Vector2(Game.VIEW_SIZE.x, 50), 40, HORIZONTAL_ALIGNMENT_CENTER)
+	title.text = "R I F T   S A L V O"
+	title.modulate = Color(0.45, 0.9, 1.0)
+	_subtitle = _label(Vector2(0, 170), Vector2(Game.VIEW_SIZE.x, 26), 16, HORIZONTAL_ALIGNMENT_CENTER)
+	_subtitle.modulate = Color(1.0, 0.85, 0.4)
+
+	for i in 4:
+		var row := Panel.new()
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.position = Vector2(ROW_X, ROW_Y + i * ROW_H)
+		row.size = Vector2(ROW_W, ROW_H - 10.0)
+		var sb := StyleBoxFlat.new()
+		sb.set_border_width_all(2)
+		sb.set_corner_radius_all(6)
+		row.add_theme_stylebox_override("panel", sb)
+		add_child(row)
+		_rows.append(row)
+		_row_styles.append(sb)
+		_row_text.append(_label(row.position + Vector2(16, 4), Vector2(ROW_W - 32, 24), 20, HORIZONTAL_ALIGNMENT_LEFT))
+		_row_sub.append(_label(row.position + Vector2(16, 26), Vector2(ROW_W - 32, 18), 13, HORIZONTAL_ALIGNMENT_LEFT))
+
+	_back_btn = Panel.new()
+	_back_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_back_btn.position = Vector2(14, -Game.menu_offset + Game.safe_top + 14.0)
+	_back_btn.size = Vector2(110, 44)
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color(0.04, 0.06, 0.13, 0.85)
+	bsb.border_color = Color(0.45, 0.85, 1.0)
+	bsb.set_border_width_all(2)
+	bsb.set_corner_radius_all(6)
+	_back_btn.add_theme_stylebox_override("panel", bsb)
+	add_child(_back_btn)
+	var bl := _label(Vector2.ZERO, _back_btn.size, 18, HORIZONTAL_ALIGNMENT_CENTER)
+	bl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	bl.text = "<  BACK"
+	bl.modulate = Color(0.7, 0.92, 1.0)
+	bl.reparent(_back_btn, false)
+	_back_btn.visible = false
+
+	_hint = _label(Vector2(0, 520), Vector2(Game.VIEW_SIZE.x, 80), 13, HORIZONTAL_ALIGNMENT_CENTER)
+	_hint.modulate = Color(0.65, 0.65, 0.72)
+
+
+func open() -> void:
+	_open = true
+	visible = true
+	_lock = 0.3
+	_show_root()
+
+
+func close() -> void:
+	_open = false
+	visible = false
+
+
+func _process(delta: float) -> void:
+	_lock -= delta
+
+
+func _show_root() -> void:
+	_screen = Screen.ROOT
+	_back_btn.visible = false
+	_items.clear()
+	var recent := Game.most_recent_slot()
+	if recent >= 0:
+		_items.append({"id": "continue", "text": "CONTINUE", "sub": _slot_summary(recent), "slot": recent})
+	_items.append({"id": "play", "text": "PLAY", "sub": "Choose a save slot"})
+	var best := "Best %d" % Game.daily_best if Game.daily_best > 0 else "Same run every time - beat your best"
+	_items.append({"id": "daily", "text": "DAILY RUN", "sub": best})
+	_subtitle.text = "HI %07d" % Game.high_score
+	_hint.text = ("TAP to choose" if Game.touch_ui
+			else "UP / DOWN - select    ENTER - choose\n\nArrows / WASD - move    SPACE - fire\nP / ESC - pause    F11 - fullscreen")
+	_sel = 0
+	_refresh()
+
+
+func _show_slots() -> void:
+	_screen = Screen.SLOTS
+	_back_btn.visible = true
+	_items.clear()
+	for i in Game.SLOT_COUNT:
+		var info := Game.slot_info(i)
+		var sub := "Empty - start a new run" if info.is_empty() else _slot_summary(i)
+		_items.append({"id": "slot", "slot": i, "text": "SLOT %d" % (i + 1), "sub": sub})
+	_items.append({"id": "back", "text": "<  BACK", "sub": "Return to the main menu"})
+	_subtitle.text = "CHOOSE A SLOT"
+	_hint.text = ("Saved runs resume at the start of their wave.\nA run's save is erased when it ends."
+			+ ("" if Game.touch_ui else "\n\nESC - back"))
+	_sel = 0
+	_refresh()
+
+
+func _slot_summary(i: int) -> String:
+	var info := Game.slot_info(i)
+	if info.is_empty():
+		return ""
+	var t := "Slot %d  -  Wave %d" % [i + 1, info.wave]
+	if info.loop > 0:
+		t += " NG+%d" % info.loop
+	return t + "  -  %d pts" % info.score
+
+
+func _activate(i: int) -> void:
+	var item := _items[i]
+	match item.id:
+		"continue", "slot":
+			close()
+			slot_chosen.emit(item.slot)
+		"play":
+			_show_slots()
+		"daily":
+			close()
+			daily_chosen.emit()
+		"back":
+			_show_root()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not _open or _lock > 0.0:
+		return
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed:
+			var p := t.position - Vector2(0, Game.menu_offset)
+			if _back_btn.visible and _back_btn.get_rect().grow(8.0).has_point(p):
+				_show_root()
+				get_viewport().set_input_as_handled()
+				return
+			for i in _items.size():
+				if _rows[i].get_rect().has_point(p):
+					_sel = i
+					_refresh()
+					_activate(i)
+					break
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("move_up"):
+		_sel = wrapi(_sel - 1, 0, _items.size())
+		_refresh()
+	elif event.is_action_pressed("move_down"):
+		_sel = wrapi(_sel + 1, 0, _items.size())
+		_refresh()
+	elif event.is_action_pressed("start") or event.is_action_pressed("shoot"):
+		_activate(_sel)
+	elif (event.is_action_pressed("pause") or event.is_action_pressed("ui_cancel")) and _screen == Screen.SLOTS:
+		_show_root()
+	else:
+		return
+	get_viewport().set_input_as_handled()
+
+
+func _refresh() -> void:
+	for i in _rows.size():
+		var has := i < _items.size()
+		_rows[i].visible = has
+		_row_text[i].visible = has
+		_row_sub[i].visible = has
+		if not has:
+			continue
+		var selected := i == _sel
+		_row_text[i].text = _items[i].text
+		_row_sub[i].text = _items[i].sub
+		_row_styles[i].bg_color = Color(0.12, 0.1, 0.04, 0.9) if selected else Color(0.04, 0.06, 0.13, 0.85)
+		_row_styles[i].border_color = Color(1.0, 0.85, 0.3) if selected else Color(0.3, 0.45, 0.7)
+		_row_text[i].modulate = Color(1.0, 0.95, 0.6) if selected else Color(0.88, 0.92, 1.0)
+		_row_sub[i].modulate = Color(0.75, 0.78, 0.85)
+
+
+func _label(pos: Vector2, size: Vector2, font_size: int, align: HorizontalAlignment) -> Label:
+	var l := Label.new()
+	l.position = pos
+	l.size = size
+	l.horizontal_alignment = align
+	l.add_theme_font_size_override("font_size", font_size)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(l)
+	return l

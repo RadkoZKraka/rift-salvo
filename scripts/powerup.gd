@@ -43,10 +43,10 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_t += delta
 	queue_redraw()
-	var magnet := Game.perk("magnet")
-	if magnet > 0:
+	var reach := Game.magnet_radius()
+	if reach > 0.0:
 		var player := get_tree().get_first_node_in_group("player") as Node2D
-		if player and position.distance_to(player.position) < 110.0 + 90.0 * (magnet - 1):
+		if player and position.distance_to(player.position) < reach:
 			position = position.move_toward(player.position, 340.0 * delta)
 			return
 	position.y += FALL_SPEED * delta

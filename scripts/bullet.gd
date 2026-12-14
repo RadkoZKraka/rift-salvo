@@ -67,5 +67,15 @@ func _draw() -> void:
 		if pierce > 0:
 			draw_rect(Rect2(-0.75, -14, 1.5, 6), Color(0.6, 1.0, 1.0))
 	else:
-		draw_circle(Vector2.ZERO, 6.0, Color(1.0, 0.25, 0.4, 0.45))
-		draw_circle(Vector2.ZERO, 3.5, Color(1.0, 0.75, 0.8))
+		# Enemy shots: big pulsing red/magenta halo, dark ring and a hot core, so they
+		# stand out against the starfield and the player's yellow bullets.
+		var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.02 + position.x)
+		draw_circle(Vector2.ZERO, 9.5 + pulse * 1.5, Color(1.0, 0.1, 0.3, 0.28))
+		draw_circle(Vector2.ZERO, 6.5, Color(1.0, 0.2, 0.35, 0.9))
+		draw_arc(Vector2.ZERO, 6.5, 0.0, TAU, 20, Color(0.15, 0.0, 0.05, 0.9), 1.5)
+		draw_circle(Vector2.ZERO, 3.5, Color(1.0, 0.95, 0.75))
+
+
+func _physics_process(_delta: float) -> void:
+	if not from_player:
+		queue_redraw()  # animate the pulse

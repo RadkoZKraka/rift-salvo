@@ -7,12 +7,15 @@ extends Node
 ## wave 100) plus a small bonus per NG+ loop.
 
 signal wave_started(wave: int, is_boss: bool)
+## A break before `next_wave` begins (shown as a countdown bar by the HUD).
+## cleared: the wave just finished (0 at the start of a run).
+signal intermission_started(next_wave: int, is_boss: bool, duration: float, cleared: int)
 signal loop_started(loop: int)
 signal shop_requested
 
 const SPACING := Vector2(40, 34)
 const FORMATION_CENTER_Y := 150.0
-const WAVE_BREAK := 3.0
+const WAVE_BREAK := 4.0
 const REINFORCE_COOLDOWN := 3.5
 
 var active := false
@@ -20,6 +23,9 @@ var _time := 0.0
 var _dive_timer := 0.0
 var _fire_timer := 0.0
 var _between_waves := false
+## Countdown of the current break before the next wave spawns (0 = no break running).
+var _break_left := 0.0
+var _break_total := 0.0
 var _gen := 0  # bumped on reset so stale awaits do nothing
 
 # A wave is a budget of enemies sent in squadrons. The formation grid is
@@ -35,6 +41,7 @@ var _reinforce_timer := 0.0
 func reset() -> void:
 	active = false
 	_between_waves = false
+	_break_left = 0.0
 	_reserve = 0
 	_cells.clear()
 	_gen += 1
@@ -93,6 +100,11 @@ func bullet_speed() -> float:
 
 func _process(delta: float) -> void:
 	_time += delta
+	if active and _break_left > 0.0:
+		_break_left -= delta
+		if _break_left <= 0.0:
+			_begin_wave()
+		return
 	if not active or _between_waves:
 		return
 	var enemies := _alive_enemies()
@@ -144,20 +156,33 @@ func _on_wave_cleared() -> void:
 		_next_wave()
 
 
+## 0..1 of the running break left (0 when no break), for the HUD countdown bar.
+func intermission_ratio() -> float:
+	return _break_left / _break_total if _break_total > 0.0 else 0.0
+
+
+func intermission_seconds_left() -> float:
+	return maxf(_break_left, 0.0)
+
+
+## Starts the break before the next wave; the wave itself spawns in _begin_wave().
 func _next_wave() -> void:
 	_between_waves = true
-	var gen := _gen
-	var pause := WAVE_BREAK
+	var cleared := Game.wave
+	_break_total = WAVE_BREAK if cleared > 0 else 2.5
 	if Game.wave >= Game.MAX_WAVE:
 		Game.start_next_loop()
 		loop_started.emit(Game.loop)
-		pause += 2.0
+		_break_total += 2.0
 	Game.set_wave(Game.wave + 1)
+	_break_left = _break_total
+	intermission_started.emit(Game.wave, Game.is_boss_wave(Game.wave), _break_total, cleared)
+
+
+func _begin_wave() -> void:
+	_break_left = 0.0
 	var boss := Game.is_boss_wave(Game.wave)
 	wave_started.emit(Game.wave, boss)
-	await get_tree().create_timer(pause, false).timeout
-	if gen != _gen or not active:
-		return
 	if boss:
 		_spawn_boss()
 	else:

@@ -12,7 +12,16 @@ signal upgrades_changed
 signal perks_changed
 signal shake_requested(strength: float)
 
-const VIEW_SIZE := Vector2(480, 640)
+## Base design size. The playfield keeps this width; on taller screens (phones) the
+## height grows to fill the screen (stretch aspect "expand"), so read VIEW_SIZE, not this.
+const BASE_SIZE := Vector2(480, 640)
+## Actual playfield size in game units, set at startup from the window shape.
+var VIEW_SIZE := BASE_SIZE
+## Notch / home-indicator insets in game units (0 on desktop).
+var safe_top := 0.0
+var safe_bottom := 0.0
+## Vertical offset that centres a BASE_SIZE-tall menu on the current screen.
+var menu_offset := 0.0
 const SAVE_PATH := "user://save.cfg"
 const START_LIVES := 3
 const MAX_LIVES := 9
@@ -26,6 +35,16 @@ const MAX_WEAPON := 5
 const MAX_DAMAGE := 5
 const MAX_FIRE_RATE := 5
 const MAX_SHIELD := 3
+const MAX_MAGNET := 3
+
+const SLOT_COUNT := 3
+const SLOT_PATH := "user://slot_%d.cfg"
+## Daily run: one fixed seed for now (same waves/perks/drops every time).
+const DAILY_SEED := 20261214
+
+## Touch: on-screen pause button (top-left, under the score). Touches that start here
+## don't steer the ship. Moved down by safe_top at startup.
+var pause_rect := Rect2(0, 30, 64, 44)
 
 var score := 0
 var high_score := 0
@@ -36,32 +55,47 @@ var credits := 0
 
 # Upgrades: survive death and NG+ loops, reset on a new game.
 var weapon_level := 1
+## Magnet ability (bought in the shop): pulls coins and pickups in. 0 = none.
+var magnet_level := 0
 var damage_level := 1
 var fire_rate_level := 0
 var shield := 0
 ## Roguelike perks picked this run: id -> stacks. See Perks.DEFS.
 var perks := {}
 
+## Save slot of the current run (0..SLOT_COUNT-1), or -1 for daily / no saving.
+var slot := -1
+var daily := false
+var daily_best := 0
+
 ## Container for all gameplay objects; set by Main.
 var world: Node2D
 
 var _next_extra_life := EXTRA_LIFE_EVERY
 
+## True on phones/tablets: show touch hints and the pause button instead of key hints.
+var touch_ui := false
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	touch_ui = DisplayServer.is_touchscreen_available() or "--touch-ui" in OS.get_cmdline_user_args()
 	_setup_input()
 	_load_high_score()
 	_fit_window_to_screen()
+	_update_view_size()
 
 
 func reset() -> void:
+	slot = -1
+	daily = false
 	score = 0
 	lives = START_LIVES
 	wave = 0
 	loop = 0
 	credits = 0
 	weapon_level = 1
+	magnet_level = 0
 	damage_level = 1
 	fire_rate_level = 0
 	shield = 0
@@ -136,6 +170,18 @@ func notify_upgrades() -> void:
 	upgrades_changed.emit()
 
 
+## How far coins and pickups get pulled in from (0 = no magnet; level 3 = whole screen).
+func magnet_radius() -> float:
+	match magnet_level:
+		0:
+			return 0.0
+		1:
+			return 120.0
+		2:
+			return 220.0
+	return 2000.0
+
+
 func bullet_damage() -> int:
 	return damage_level + 2 * perk("glass")
 
@@ -177,7 +223,7 @@ func roll_perks(count: int) -> Array[String]:
 func perk_summary() -> String:
 	var lines: PackedStringArray = []
 	for id: String in perks:
-		if perks[id] > 0:
+		if perks[id] > 0 and Perks.DEFS.has(id):
 			lines.append("%s x%d" % [Perks.DEFS[id]["name"], perks[id]])
 	return "\n".join(lines) if not lines.is_empty() else "no perks yet"
 
@@ -192,13 +238,32 @@ func toggle_fullscreen() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 
+## Reads the playfield size and safe-area insets from the window (call once at startup;
+## nodes lay themselves out from these in _ready).
+func _update_view_size() -> void:
+	var size := get_viewport().get_visible_rect().size
+	VIEW_SIZE = Vector2(BASE_SIZE.x, maxf(BASE_SIZE.y, roundf(size.y * BASE_SIZE.x / size.x)))
+	menu_offset = (VIEW_SIZE.y - BASE_SIZE.y) / 2.0
+	if OS.has_feature("mobile"):
+		var win := Vector2(DisplayServer.window_get_size())
+		var safe := Rect2(DisplayServer.get_display_safe_area())
+		var scale := VIEW_SIZE.x / win.x
+		safe_top = maxf(0.0, safe.position.y) * scale
+		safe_bottom = maxf(0.0, win.y - safe.end.y) * scale
+	pause_rect.position.y += safe_top
+
+
 ## Opens the window as large as the screen allows, keeping the 3:4 shape.
 func _fit_window_to_screen() -> void:
-	if DisplayServer.get_name() == "headless" or "--write-movie" in OS.get_cmdline_args():
+	if DisplayServer.get_name() == "headless" or "--write-movie" in OS.get_cmdline_args() \
+			or OS.has_feature("mobile"):
 		return
 	var screen := DisplayServer.screen_get_usable_rect()
 	var h := int(screen.size.y * 0.92)
-	var size := Vector2i(int(h * VIEW_SIZE.x / VIEW_SIZE.y), h)
+	var shape := BASE_SIZE
+	if "--phone" in OS.get_cmdline_user_args():
+		shape = Vector2(390, 844)  # preview an iPhone-shaped screen on desktop
+	var size := Vector2i(int(h * shape.x / shape.y), h)
 	DisplayServer.window_set_size(size)
 	DisplayServer.window_set_position(screen.position + (screen.size - size) / 2)
 
@@ -216,8 +281,12 @@ func shake(strength: float) -> void:
 
 
 func save_high_score() -> void:
+	if daily:
+		daily_best = maxi(daily_best, score)
 	var cfg := ConfigFile.new()
+	cfg.load(SAVE_PATH)  # keep other keys
 	cfg.set_value("scores", "high", high_score)
+	cfg.set_value("scores", "daily_best", daily_best)
 	cfg.save(SAVE_PATH)
 
 
@@ -225,6 +294,91 @@ func _load_high_score() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(SAVE_PATH) == OK:
 		high_score = int(cfg.get_value("scores", "high", 0))
+		daily_best = int(cfg.get_value("scores", "daily_best", 0))
+
+
+# --- save slots ----------------------------------------------------------------
+# A slot holds a run in progress. It is written at the start of every wave
+# (autosave), resumed at the start of that wave, and deleted when the run ends.
+
+## Autosave the current run into its slot (no-op for daily runs).
+func save_run() -> void:
+	if slot < 0 or daily:
+		return
+	var cfg := ConfigFile.new()
+	cfg.set_value("run", "wave", wave)
+	cfg.set_value("run", "loop", loop)
+	cfg.set_value("run", "score", score)
+	cfg.set_value("run", "lives", lives)
+	cfg.set_value("run", "credits", credits)
+	cfg.set_value("run", "weapon_level", weapon_level)
+	cfg.set_value("run", "magnet_level", magnet_level)
+	cfg.set_value("run", "damage_level", damage_level)
+	cfg.set_value("run", "fire_rate_level", fire_rate_level)
+	cfg.set_value("run", "shield", shield)
+	cfg.set_value("run", "perks", perks)
+	cfg.set_value("run", "next_extra_life", _next_extra_life)
+	cfg.set_value("run", "saved_at", Time.get_unix_time_from_system())
+	cfg.save(SLOT_PATH % slot)
+
+
+## Restores a saved run into the current state. The saved wave is replayed from
+## its start, so `wave` is set one lower (WaveManager advances it).
+func load_run(i: int) -> bool:
+	var cfg := ConfigFile.new()
+	if cfg.load(SLOT_PATH % i) != OK:
+		return false
+	slot = i
+	wave = int(cfg.get_value("run", "wave", 1)) - 1
+	loop = int(cfg.get_value("run", "loop", 0))
+	score = int(cfg.get_value("run", "score", 0))
+	lives = int(cfg.get_value("run", "lives", START_LIVES))
+	credits = int(cfg.get_value("run", "credits", 0))
+	weapon_level = int(cfg.get_value("run", "weapon_level", 1))
+	magnet_level = int(cfg.get_value("run", "magnet_level", 0))
+	damage_level = int(cfg.get_value("run", "damage_level", 1))
+	fire_rate_level = int(cfg.get_value("run", "fire_rate_level", 0))
+	shield = int(cfg.get_value("run", "shield", 0))
+	perks = cfg.get_value("run", "perks", {})
+	_next_extra_life = int(cfg.get_value("run", "next_extra_life", EXTRA_LIFE_EVERY))
+	score_changed.emit(score)
+	lives_changed.emit(lives)
+	wave_changed.emit(wave)
+	loop_changed.emit(loop)
+	credits_changed.emit(credits)
+	upgrades_changed.emit()
+	perks_changed.emit()
+	return true
+
+
+## Summary of a slot for menus: {} if empty, else wave/loop/score/saved_at.
+func slot_info(i: int) -> Dictionary:
+	var cfg := ConfigFile.new()
+	if cfg.load(SLOT_PATH % i) != OK:
+		return {}
+	return {
+		"wave": int(cfg.get_value("run", "wave", 1)),
+		"loop": int(cfg.get_value("run", "loop", 0)),
+		"score": int(cfg.get_value("run", "score", 0)),
+		"saved_at": float(cfg.get_value("run", "saved_at", 0.0)),
+	}
+
+
+func delete_slot(i: int) -> void:
+	if i >= 0 and FileAccess.file_exists(SLOT_PATH % i):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SLOT_PATH % i))
+
+
+## Slot with the newest save, or -1 if all are empty (for CONTINUE).
+func most_recent_slot() -> int:
+	var best := -1
+	var best_time := -1.0
+	for i in SLOT_COUNT:
+		var info := slot_info(i)
+		if not info.is_empty() and info.saved_at > best_time:
+			best = i
+			best_time = info.saved_at
+	return best
 
 
 func _setup_input() -> void:

@@ -11,8 +11,12 @@ const FIRE_RATE_STEP := 0.88  # each fire-rate level multiplies the delay by thi
 const RAPID_MULTIPLIER := 0.5
 const RAPID_DURATION := 10.0
 const INVULN_TIME := 2.5
+## After losing a ship you respawn where you died, inside a barrier for this long.
+const RESPAWN_BARRIER := 5.0
 const BULLET_SPEED := 640.0
 const HULL_COLOR := Color(0.35, 0.85, 1.0)
+## Touch: ship moves this many px per px of finger drag (relative, so the finger never covers it).
+const TOUCH_SENSITIVITY := 1.4
 
 var alive := true
 ## When true the ship moves, fires by itself and cannot die (used by --autoplay for testing).
@@ -23,8 +27,13 @@ var _fire_timer := 0.0
 var _missile_timer := 0.0
 var _missile_side := 1.0
 var _invuln_timer := 0.0
+## Length of the running invulnerability (for the barrier's countdown ring).
+var _invuln_total := INVULN_TIME
 var _tilt := 0.0
 var _time := 0.0
+## Touch: fingers currently down (index -> true) and drag accumulated since last frame.
+var _touches := {}
+var _touch_drag := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -37,24 +46,28 @@ func _ready() -> void:
 	shape.shape = circle
 	add_child(shape)
 	area_entered.connect(_on_area_entered)
-	_invuln_timer = INVULN_TIME
+	_set_invuln(INVULN_TIME)
 
 
 func _process(delta: float) -> void:
 	_time += delta
 	var dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
-	var firing := Input.is_action_pressed("shoot")
+	var firing := Input.is_action_pressed("shoot") or not _touches.is_empty()
 	if autopilot:
 		dir = Vector2(_autopilot_steer(), 0.0)
 		firing = true
 
-	position += dir * SPEED * delta
+	position += dir * SPEED * delta + _touch_drag
+	if _touch_drag != Vector2.ZERO and delta > 0.0:
+		dir.x = clampf(_touch_drag.x / (SPEED * delta), -1.0, 1.0)  # for the bank animation
+	_touch_drag = Vector2.ZERO
 	position.x = clampf(position.x, 18.0, Game.VIEW_SIZE.x - 18.0)
-	position.y = clampf(position.y, Game.VIEW_SIZE.y * 0.5, Game.VIEW_SIZE.y - 40.0)
+	# The whole screen is yours, minus the HUD strip at the top.
+	position.y = clampf(position.y, Game.safe_top + 70.0, Game.VIEW_SIZE.y - 40.0 - Game.safe_bottom)
 	_tilt = lerpf(_tilt, dir.x, 10.0 * delta)
 
 	_fire_timer -= delta
-	if rapid_timer > 0.0:
+	if rapid_timer > 0.0 and firing:  # Rapid only burns while you are shooting
 		rapid_timer = maxf(0.0, rapid_timer - delta)
 	if firing and _fire_timer <= 0.0:
 		_fire()
@@ -68,10 +81,50 @@ func _process(delta: float) -> void:
 
 	if _invuln_timer > 0.0:
 		_invuln_timer -= delta
-		modulate.a = 0.3 if fmod(_time, 0.16) < 0.08 else 1.0
+		# Blink only in the last second, the barrier bubble shows the rest.
+		modulate.a = 0.4 if _invuln_timer < 1.0 and fmod(_time, 0.16) < 0.08 else 1.0
 	else:
 		modulate.a = 1.0
+		_check_contact()
 	queue_redraw()
+
+
+## Ramming: an enemy or boss still overlapping when invulnerability ends hurts too
+## (area_entered only fires on the first touch).
+func _check_contact() -> void:
+	if not alive or autopilot:
+		return
+	for area in get_overlapping_areas():
+		if area.is_queued_for_deletion():
+			continue
+		if area is Enemy and area.visible:
+			(area as Enemy).take_damage(999)
+			_take_hit()
+			return
+		if area is Boss:
+			_take_hit()
+			return
+
+
+## Touch: any finger held down fires; dragging moves the ship by the finger's motion.
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed and not Game.pause_rect.has_point(t.position):
+			_touches[t.index] = true
+		elif not t.pressed:
+			_touches.erase(t.index)
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		if _touches.has(d.index):
+			_touch_drag += d.relative * TOUCH_SENSITIVITY
+
+
+func _notification(what: int) -> void:
+	# Releases that happen while paused never reach _input, so forget held fingers.
+	if what == NOTIFICATION_UNPAUSED:
+		_touches.clear()
+		_touch_drag = Vector2.ZERO
 
 
 ## Testing autopilot: chase the x of the lowest visible enemy, roughly like a human would.
@@ -158,12 +211,16 @@ func _on_area_entered(area: Area2D) -> void:
 	if area is PowerUp:
 		_collect(area as PowerUp)
 		return
+	if area is Coin:
+		Game.add_credits((area as Coin).value)
+		area.queue_free()
+		return
 	if is_invulnerable():
 		return
 	if area is Bullet and not (area as Bullet).from_player:
 		area.queue_free()
 		_take_hit()
-	elif area is Enemy:
+	elif area is Enemy and area.visible:
 		(area as Enemy).take_damage(999)
 		_take_hit()
 	elif area is Boss:
@@ -195,7 +252,7 @@ func _take_hit() -> void:
 		Game.notify_upgrades()
 		Game.shake(5.0)
 		Game.spawn(Explosion.create(position, Color(0.5, 0.8, 1.0), 1.0))
-		_invuln_timer = 1.0
+		_set_invuln(1.0)
 		return
 	Game.lose_life()
 	Game.shake(10.0)
@@ -209,8 +266,14 @@ func _take_hit() -> void:
 		destroyed.emit()
 		queue_free()
 	else:
-		_invuln_timer = INVULN_TIME
-		position = Vector2(Game.VIEW_SIZE.x / 2.0, Game.VIEW_SIZE.y - 60.0)
+		# Respawn right where you died, protected by a barrier.
+		_set_invuln(RESPAWN_BARRIER)
+		_touch_drag = Vector2.ZERO
+
+
+func _set_invuln(t: float) -> void:
+	_invuln_timer = t
+	_invuln_total = t
 
 
 func _draw() -> void:
@@ -234,5 +297,11 @@ func _draw() -> void:
 		var a := 0.35 + 0.15 * sin(_time * 4.0)
 		for i in Game.shield:
 			draw_arc(Vector2.ZERO, 22.0 + i * 4.0, 0.0, TAU, 32, Color(0.5, 0.8, 1.0, a), 1.5)
+	if _invuln_timer > 0.0 and not autopilot:
+		# Barrier bubble with a ring that runs down with the time left.
+		var pulse := 0.5 + 0.5 * sin(_time * 6.0)
+		draw_circle(Vector2.ZERO, 27.0, Color(0.4, 0.9, 1.0, 0.10 + 0.06 * pulse))
+		draw_arc(Vector2.ZERO, 27.0, 0.0, TAU, 40, Color(0.5, 0.95, 1.0, 0.35 + 0.2 * pulse), 2.0)
+		draw_arc(Vector2.ZERO, 31.0, -PI / 2.0, -PI / 2.0 + TAU * (_invuln_timer / _invuln_total), 40, Color(0.7, 1.0, 1.0, 0.8), 2.0)
 	if rapid_timer > 0.0:
 		draw_arc(Vector2.ZERO, 18.0, -PI / 2.0, -PI / 2.0 + TAU * rapid_ratio(), 32, Color(0.3, 0.7, 1.0, 0.8), 2.0)
