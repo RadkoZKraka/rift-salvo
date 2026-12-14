@@ -21,6 +21,11 @@ var _rows: Array[Panel] = []
 var _row_styles: Array[StyleBoxFlat] = []
 var _row_text: Array[Label] = []
 var _row_sub: Array[Label] = []
+## "DEL" button at the right end of a saved slot's row.
+var _row_del: Array[Label] = []
+## Slot waiting for a second DEL tap to be erased (-1 = none).
+var _confirm_delete := -1
+const DEL_W := 64.0
 var _subtitle: Label
 var _hint: Label
 var _lock := 0.0
@@ -55,6 +60,10 @@ func _ready() -> void:
 		_row_styles.append(sb)
 		_row_text.append(_label(row.position + Vector2(16, 4), Vector2(ROW_W - 32, 24), 20, HORIZONTAL_ALIGNMENT_LEFT))
 		_row_sub.append(_label(row.position + Vector2(16, 26), Vector2(ROW_W - 32, 18), 13, HORIZONTAL_ALIGNMENT_LEFT))
+		var del := _label(row.position + Vector2(ROW_W - DEL_W, 0), Vector2(DEL_W - 8, ROW_H - 10.0), 15, HORIZONTAL_ALIGNMENT_CENTER)
+		del.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		del.text = "DEL"
+		_row_del.append(del)
 
 	_back_btn = Panel.new()
 	_back_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -114,15 +123,16 @@ func _show_root() -> void:
 func _show_slots() -> void:
 	_screen = Screen.SLOTS
 	_back_btn.visible = true
+	_confirm_delete = -1
 	_items.clear()
 	for i in Game.SLOT_COUNT:
 		var info := Game.slot_info(i)
 		var sub := "Empty - start a new run" if info.is_empty() else _slot_summary(i)
-		_items.append({"id": "slot", "slot": i, "text": "SLOT %d" % (i + 1), "sub": sub})
+		_items.append({"id": "slot", "slot": i, "text": "SLOT %d" % (i + 1), "sub": sub, "saved": not info.is_empty()})
 	_items.append({"id": "back", "text": "<  BACK", "sub": "Return to the main menu"})
 	_subtitle.text = "CHOOSE A SLOT"
 	_hint.text = ("Saved runs resume at the start of their wave.\nA run's save is erased when it ends."
-			+ ("" if Game.touch_ui else "\n\nESC - back"))
+			+ ("\nDEL erases a save." if Game.touch_ui else "\n\nESC - back    DEL / X - erase save"))
 	_sel = 0
 	_refresh()
 
@@ -139,6 +149,7 @@ func _slot_summary(i: int) -> String:
 
 func _activate(i: int) -> void:
 	var item := _items[i]
+	Sfx.play("select", 0.0)
 	match item.id:
 		"continue", "slot":
 			close()
@@ -164,7 +175,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			for i in _items.size():
+				if _rows[i].get_rect().has_point(p) and _can_delete(i) and p.x >= _rows[i].position.x + ROW_W - DEL_W:
+					_sel = i
+					_delete_pressed(i)
+					break
 				if _rows[i].get_rect().has_point(p):
+					_confirm_delete = -1
 					_sel = i
 					_refresh()
 					_activate(i)
@@ -173,17 +189,41 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("move_up"):
 		_sel = wrapi(_sel - 1, 0, _items.size())
+		Sfx.play("click")
 		_refresh()
 	elif event.is_action_pressed("move_down"):
 		_sel = wrapi(_sel + 1, 0, _items.size())
+		Sfx.play("click")
 		_refresh()
 	elif event.is_action_pressed("start") or event.is_action_pressed("shoot"):
 		_activate(_sel)
+	elif event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo \
+			and (event as InputEventKey).physical_keycode in [KEY_DELETE, KEY_BACKSPACE, KEY_X] and _can_delete(_sel):
+		_delete_pressed(_sel)
 	elif (event.is_action_pressed("pause") or event.is_action_pressed("ui_cancel")) and _screen == Screen.SLOTS:
 		_show_root()
 	else:
 		return
 	get_viewport().set_input_as_handled()
+
+
+func _can_delete(i: int) -> bool:
+	return _screen == Screen.SLOTS and i < _items.size() and _items[i].get("saved", false)
+
+
+## First press asks for confirmation, the second erases the slot.
+func _delete_pressed(i: int) -> void:
+	var slot: int = _items[i].slot
+	if _confirm_delete == slot:
+		Game.delete_slot(slot)
+		Sfx.play("explode", 0.0)
+		_show_slots()
+		_sel = i
+		_refresh()
+	else:
+		_confirm_delete = slot
+		Sfx.play("error", 0.0)
+		_refresh()
 
 
 func _refresh() -> void:
@@ -192,8 +232,12 @@ func _refresh() -> void:
 		_rows[i].visible = has
 		_row_text[i].visible = has
 		_row_sub[i].visible = has
+		_row_del[i].visible = has and _can_delete(i)
 		if not has:
 			continue
+		var confirming: bool = _items[i].get("slot", -2) == _confirm_delete and _can_delete(i)
+		_row_del[i].text = "SURE?" if confirming else "DEL"
+		_row_del[i].modulate = Color(1.0, 0.3, 0.3) if confirming else Color(1.0, 0.5, 0.5, 0.85)
 		var selected := i == _sel
 		_row_text[i].text = _items[i].text
 		_row_sub[i].text = _items[i].sub
@@ -201,6 +245,9 @@ func _refresh() -> void:
 		_row_styles[i].border_color = Color(1.0, 0.85, 0.3) if selected else Color(0.3, 0.45, 0.7)
 		_row_text[i].modulate = Color(1.0, 0.95, 0.6) if selected else Color(0.88, 0.92, 1.0)
 		_row_sub[i].modulate = Color(0.75, 0.78, 0.85)
+		if confirming:
+			_row_sub[i].text = "Tap SURE? to erase this save" if Game.touch_ui else "Press DEL / X again to erase"
+			_row_sub[i].modulate = Color(1.0, 0.45, 0.45)
 
 
 func _label(pos: Vector2, size: Vector2, font_size: int, align: HorizontalAlignment) -> Label:

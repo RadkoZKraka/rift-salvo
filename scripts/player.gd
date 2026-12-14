@@ -5,7 +5,8 @@ extends Area2D
 
 signal destroyed
 
-const SPEED := 270.0
+## Touch: the ship chases the finger's drag at up to this multiple of Game.ship_speed().
+const TOUCH_SPEED_FACTOR := 1.6
 const BASE_FIRE_DELAY := 0.24
 const FIRE_RATE_STEP := 0.88  # each fire-rate level multiplies the delay by this
 const RAPID_MULTIPLIER := 0.5
@@ -14,6 +15,8 @@ const INVULN_TIME := 2.5
 ## After losing a ship you respawn where you died, inside a barrier for this long.
 const RESPAWN_BARRIER := 5.0
 const BULLET_SPEED := 640.0
+## Wingman drone bullets hit for this share of the ship's bullet damage.
+const DRONE_DAMAGE := 0.25
 const HULL_COLOR := Color(0.35, 0.85, 1.0)
 ## Touch: ship moves this many px per px of finger drag (relative, so the finger never covers it).
 const TOUCH_SENSITIVITY := 1.4
@@ -57,13 +60,24 @@ func _process(delta: float) -> void:
 		dir = Vector2(_autopilot_steer(), 0.0)
 		firing = true
 
-	position += dir * SPEED * delta + _touch_drag
+	var speed := Game.ship_speed()
+	position += dir * speed * delta
+	# Touch: follow the accumulated drag, but no faster than the ship's speed stat allows.
 	if _touch_drag != Vector2.ZERO and delta > 0.0:
-		dir.x = clampf(_touch_drag.x / (SPEED * delta), -1.0, 1.0)  # for the bank animation
-	_touch_drag = Vector2.ZERO
+		var step := _touch_drag.limit_length(speed * TOUCH_SPEED_FACTOR * delta)
+		position += step
+		_touch_drag -= step
+		_touch_drag = _touch_drag.limit_length(160.0)  # don't drift on long after a big swipe
+		dir.x = clampf(step.x / (speed * delta), -1.0, 1.0)  # for the bank animation
+	var unclamped := position
 	position.x = clampf(position.x, 18.0, Game.VIEW_SIZE.x - 18.0)
 	# The whole screen is yours, minus the HUD strip at the top.
 	position.y = clampf(position.y, Game.safe_top + 70.0, Game.VIEW_SIZE.y - 40.0 - Game.safe_bottom)
+	# Pushing into a wall must not bank up drag that later feels sticky.
+	if unclamped.x != position.x:
+		_touch_drag.x = 0.0
+	if unclamped.y != position.y:
+		_touch_drag.y = 0.0
 	_tilt = lerpf(_tilt, dir.x, 10.0 * delta)
 
 	_fire_timer -= delta
@@ -144,7 +158,7 @@ func is_invulnerable() -> bool:
 
 
 func rapid_duration() -> float:
-	return RAPID_DURATION + 5.0 * Game.perk("overdrive")
+	return RAPID_DURATION + 5.0 * Game.perk("overdrive") + Game.artifact("capacitor")
 
 
 ## 0..1, how much of the Rapid power-up is left (for the HUD bar).
@@ -156,11 +170,12 @@ func fire_delay() -> float:
 	var d := BASE_FIRE_DELAY * pow(FIRE_RATE_STEP, Game.fire_rate_level)
 	if rapid_timer > 0.0:
 		d *= RAPID_MULTIPLIER
-	return d
+	return d / (1.0 + Game.artifact("reactor"))
 
 
 func _fire() -> void:
 	_fire_timer = fire_delay()
+	Sfx.play("shoot", 0.08)
 	var o := position + Vector2(0, -16)
 	match Game.weapon_level:
 		1:
@@ -185,7 +200,7 @@ func _fire() -> void:
 			_shot(o + Vector2(-12, 6), -18.0)
 			_shot(o + Vector2(12, 6), 18.0)
 	for i in Game.perk("drone"):
-		_shot(_drone_position(i) + Vector2(0, -8), 0.0)
+		_shot(_drone_position(i) + Vector2(0, -8), 0.0, DRONE_DAMAGE)
 
 
 func _drone_position(i: int) -> Vector2:
@@ -193,12 +208,12 @@ func _drone_position(i: int) -> Vector2:
 	return position + Vector2(side * 30.0, 6.0 + sin(_time * 3.0 + i) * 3.0)
 
 
-func _shot(pos: Vector2, angle_deg: float) -> void:
+func _shot(pos: Vector2, angle_deg: float, damage_scale: float = 1.0) -> void:
 	var vel := Vector2.UP.rotated(deg_to_rad(angle_deg)) * BULLET_SPEED
-	var dmg := Game.bullet_damage()
+	var dmg := Game.bullet_damage() * damage_scale
 	var crit := randf() < 0.1 * Game.perk("crit")
 	if crit:
-		dmg *= 3
+		dmg *= 3.0
 	var b := Bullet.create(pos, vel, true, dmg)
 	b.crit = crit
 	b.pierce = Game.perk("pierce")
@@ -212,7 +227,9 @@ func _on_area_entered(area: Area2D) -> void:
 		_collect(area as PowerUp)
 		return
 	if area is Coin:
-		Game.add_credits((area as Coin).value)
+		Sfx.play("coin")
+		if not (area as Coin).vacuum:  # vacuumed coins were credited already
+			Game.add_credits((area as Coin).value)
 		area.queue_free()
 		return
 	if is_invulnerable():
@@ -230,11 +247,19 @@ func _on_area_entered(area: Area2D) -> void:
 func _collect(pickup: PowerUp) -> void:
 	match pickup.kind:
 		PowerUp.Kind.POWER:
+			# +5% bullet damage per pickup, capped at x1.20; extra ones become credits.
+			if Game.power_bonus < Game.POWER_BONUS_MAX - 0.001:
+				Game.power_bonus = minf(Game.power_bonus + Game.POWER_STEP, Game.POWER_BONUS_MAX)
+				Game.notify_upgrades()
+			else:
+				Game.add_credits(150)
+		PowerUp.Kind.SPREAD:
+			# One more bullet stream.
 			if Game.weapon_level < Game.MAX_WEAPON:
 				Game.weapon_level += 1
 				Game.notify_upgrades()
 			else:
-				Game.add_credits(150)
+				Game.add_credits(250)
 		PowerUp.Kind.RAPID:
 			rapid_timer = rapid_duration()
 		PowerUp.Kind.CREDITS:
@@ -242,19 +267,28 @@ func _collect(pickup: PowerUp) -> void:
 		PowerUp.Kind.LIFE:
 			Game.add_life()
 	Game.add_score(50)
+	Sfx.play("powerup", 0.0)
 	Game.spawn(Explosion.create(pickup.position, pickup.color(), 0.5))
 	pickup.queue_free()
 
 
 func _take_hit() -> void:
+	# Ablative Plating: a chance to shrug the hit off entirely.
+	if randf() < minf(Game.artifact("plating"), Artifacts.PLATING_CAP):
+		Sfx.play("shield")
+		Game.spawn(Explosion.create(position, Color(0.8, 0.8, 0.9), 0.7))
+		_set_invuln(0.6)
+		return
 	if Game.shield > 0:
 		Game.shield -= 1
 		Game.notify_upgrades()
 		Game.shake(5.0)
+		Sfx.play("shield")
 		Game.spawn(Explosion.create(position, Color(0.5, 0.8, 1.0), 1.0))
 		_set_invuln(1.0)
 		return
 	Game.lose_life()
+	Sfx.play("player_die", 0.0)
 	Game.shake(10.0)
 	Game.spawn(Explosion.create(position, HULL_COLOR, 2.0))
 	rapid_timer = 0.0
@@ -272,6 +306,7 @@ func _take_hit() -> void:
 
 
 func _set_invuln(t: float) -> void:
+	t += Game.artifact("phase")
 	_invuln_timer = t
 	_invuln_total = t
 

@@ -78,6 +78,13 @@ starfield). Keep it that way unless asked otherwise.
 - `main.gd` — builds the tree (Starfield, World, WaveManager, Camera2D, Hud, Shop,
   PerkDraft, MainMenu) and runs the mode flow `TITLE (menu) → (DRAFT) → PLAYING → DRAFT → SHOP → … → GAME_OVER`.
   Draft and shop run while `get_tree().paused`; World/WaveManager are `PAUSABLE`, UI is `ALWAYS`.
+- `sfx.gd` — autoload **`Sfx`**: all sounds are synthesised at startup from the
+  segment lists in `Sfx.DEFS` (no audio files). Play with `Sfx.play("coin")`; add a
+  sound by adding an entry there.
+- `pause_menu.gd` — pause screen: icon tiles for upgrades/perks (tap for a description,
+  icons drawn by `icons.gd` — add one there for a new perk), RESUME / OPTIONS (sound level,
+  screen shake; stored in `save.cfg`) / QUIT. iOS audio session is `Playback` so sound
+  plays with the silent switch on.
 - `main_menu.gd` — CONTINUE (newest slot) / PLAY (3 slots) / DAILY RUN.
 - `wave_manager.gd` — builds waves (formations or a boss), dives, formation fire, a
   countdown break between waves (`intermission_started`, shown as a HUD banner);
@@ -86,6 +93,12 @@ starfield). Keep it that way unless asked otherwise.
   `powerup.gd`, `coin.gd`, `explosion.gd`, `starfield.gd` — gameplay entities. Credits
   only come from coins the player flies over (`Coin.burst`), pulled in by the magnet.
 - `hud.gd`, `shop.gd`, `perk_draft.gd` — `CanvasLayer` UIs built from code.
+- `artifacts.gd` — `Artifacts.DEFS`: passive items with a MINOR (shop, 2 random per visit)
+  and a ~3x MAJOR version (pick 1 of 3 after each boss, via `PerkDraft.open_artifacts()`);
+  read via `Game.artifact(id)`. Damage is a float: `Game.bullet_damage()` = damage level
+  x Power pickups (+5% each, max x1.20) x Overcharger; drone bullets do 25% of it. Spread
+  (bullet streams) comes from the separate "S" pickup or the shop. Coins are auto-collected
+  only when a whole squadron dies before any of it reaches its slot (`WaveManager._squads`).
 - `perks.gd` — `Perks.DEFS`: perk id → name/desc/max. The comment on each line names the
   script that implements its effect; read via `Game.perk(id)`.
 
@@ -93,7 +106,7 @@ starfield). Keep it that way unless asked otherwise.
 
 `MAX_WAVE = 100` (then NG+), `SHOP_EVERY = 5`, `BOSS_EVERY = 10`, `START_LIVES = 3`,
 `MAX_LIVES = 9`, extra life every 30000 points, upgrade caps (weapon/damage/fire rate 5,
-shield 3, magnet 3). Shop is split into WEAPONS and ABILITIES (`Shop.SECTIONS`). Difficulty is `Game.difficulty()` (0.0 at wave 1 → 1.0 at wave 100) plus a
+shield 3, magnet 3, thrusters 4; ship speed is `Game.ship_speed()`, also used to cap touch movement). Shop is split into WEAPONS and ABILITIES (`Shop.SECTIONS`). Difficulty is `Game.difficulty()` (0.0 at wave 1 → 1.0 at wave 100) plus a
 per-loop bonus in WaveManager. Boss `tier` grows each boss fight and unlocks attacks
 (see header of `boss.gd`). Shop prices are in `shop.gd`.
 

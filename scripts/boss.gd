@@ -14,8 +14,8 @@ const ENTER_Y := 115.0
 const RADIUS := 36.0
 
 var tier := 1
-var max_hp := 150
-var hp := 150
+var max_hp := 150.0
+var hp := 150.0
 var state: State = State.ENTERING
 
 var _bullet_speed := 180.0
@@ -33,7 +33,7 @@ var _color := Color(0.9, 0.3, 0.3)
 
 func setup(boss_tier: int, bullet_speed: float) -> void:
 	tier = maxi(1, boss_tier)
-	max_hp = 300 + 700 * (tier - 1)
+	max_hp = 300.0 + 700.0 * (tier - 1)
 	hp = max_hp
 	_bullet_speed = bullet_speed
 	position = Vector2(Game.VIEW_SIZE.x / 2.0, -80.0)
@@ -55,7 +55,7 @@ func _ready() -> void:
 
 
 func hp_ratio() -> float:
-	return float(hp) / max_hp
+	return hp / max_hp
 
 
 func _enraged() -> bool:
@@ -157,8 +157,9 @@ func _on_area_entered(area: Area2D) -> void:
 	if area is Bullet and (area as Bullet).from_player:
 		hp -= (area as Bullet).consume_hit()
 		_flash = 0.05
+		Sfx.play("hit")
 		if hp <= 0:
-			hp = 0
+			hp = 0.0
 			_start_dying()
 
 
@@ -177,15 +178,17 @@ func _dying(delta: float) -> void:
 	position += Vector2(randf_range(-1, 1), randf_range(-1, 1)) * 1.5
 	if _boom_timer <= 0.0:
 		_boom_timer = 0.12
+		Sfx.play("explode")
 		var off := Vector2(randf_range(-RADIUS, RADIUS), randf_range(-RADIUS * 0.6, RADIUS * 0.6))
 		Game.spawn(Explosion.create(position + off, _color, 1.2))
 		Game.shake(4.0)
 	if _dying_timer <= 0.0:
 		Game.spawn(Explosion.create(position, Color.WHITE, 4.0))
 		Game.shake(18.0)
+		Sfx.play("big_explode")
 		Game.add_score(5000 * tier)
 		Coin.burst(position, 150 * tier, 16)
-		Game.spawn(PowerUp.create(position, PowerUp.Kind.POWER))
+		Game.spawn(PowerUp.create(position, PowerUp.Kind.SPREAD))
 		Game.spawn(PowerUp.create(position + Vector2(30, 0), PowerUp.Kind.CREDITS))
 		queue_free()
 

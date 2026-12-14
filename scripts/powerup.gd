@@ -2,7 +2,7 @@ class_name PowerUp
 extends Area2D
 ## Falling pickup dropped by destroyed enemies.
 
-enum Kind { POWER, RAPID, CREDITS, LIFE }
+enum Kind { POWER, RAPID, CREDITS, LIFE, SPREAD }
 
 const FALL_SPEED := 85.0
 
@@ -19,8 +19,10 @@ static func create(pos: Vector2, k: Kind) -> PowerUp:
 
 static func random_kind() -> Kind:
 	var r := randf()
-	if r < 0.22:
+	if r < 0.18:
 		return Kind.POWER
+	if r < 0.25:
+		return Kind.SPREAD  # rare: each one is a whole extra bullet stream
 	if r < 0.62:
 		return Kind.RAPID
 	if r < 0.94:
@@ -47,7 +49,7 @@ func _process(delta: float) -> void:
 	if reach > 0.0:
 		var player := get_tree().get_first_node_in_group("player") as Node2D
 		if player and position.distance_to(player.position) < reach:
-			position = position.move_toward(player.position, 340.0 * delta)
+			position = position.move_toward(player.position, Game.magnet_pull_speed() * delta)
 			return
 	position.y += FALL_SPEED * delta
 	position.x += sin(_t * 3.0) * 30.0 * delta
@@ -64,6 +66,8 @@ func color() -> Color:
 			return Color(0.3, 0.7, 1.0)
 		Kind.CREDITS:
 			return Color(1.0, 0.85, 0.2)
+		Kind.SPREAD:
+			return Color(1.0, 0.55, 0.15)
 		_:
 			return Color(0.4, 1.0, 0.5)
 
@@ -79,6 +83,8 @@ func _draw() -> void:
 		label = "R"
 	elif kind == Kind.CREDITS:
 		label = "$"
+	elif kind == Kind.SPREAD:
+		label = "S"
 	elif kind == Kind.LIFE:
 		label = "1UP"
 		size = 9

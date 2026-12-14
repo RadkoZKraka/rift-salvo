@@ -13,8 +13,6 @@ var _wave: Label
 var _upgrades: Label
 var _center: Label
 var _pause_button: Label
-## Touch: "QUIT TO MENU" button shown while paused (Main checks quit_rect()).
-var _quit_button: Panel
 
 var _rapid_root: Control
 var _rapid_fill: ColorRect
@@ -46,7 +44,7 @@ func _ready() -> void:
 	_lives = _make_label(Vector2(w - 210, top + 6), Vector2(200, 24), 18, HORIZONTAL_ALIGNMENT_RIGHT)
 	_credits = _make_label(Vector2(w - 210, top + 28), Vector2(200, 20), 14, HORIZONTAL_ALIGNMENT_RIGHT)
 	_wave = _make_label(Vector2(10, h - 26), Vector2(150, 22), 14, HORIZONTAL_ALIGNMENT_LEFT)
-	_upgrades = _make_label(Vector2(w - 190, h - 26), Vector2(180, 22), 13, HORIZONTAL_ALIGNMENT_RIGHT)
+	_upgrades = _make_label(Vector2(w - 250, h - 26), Vector2(240, 22), 13, HORIZONTAL_ALIGNMENT_RIGHT)
 	_center = _make_label(Vector2(0, (Game.VIEW_SIZE.y - 280.0) / 2.0), Vector2(w, 280), 22, HORIZONTAL_ALIGNMENT_CENTER)
 	_center.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	# Touch pause button (Game.pause_rect); main.gd handles the tap.
@@ -96,7 +94,6 @@ func _ready() -> void:
 	_boss_label.reparent(_boss_root, false)
 
 	_build_intermission(w)
-	_build_quit_button(w, h)
 
 	Game.score_changed.connect(func(v: int) -> void: _score.text = "%07d" % v)
 	Game.high_score_changed.connect(func(v: int) -> void: _high.text = "HI %07d" % v)
@@ -143,6 +140,8 @@ func show_intermission(next_wave: int, is_boss: bool, _duration: float, cleared:
 	_inter_next.modulate = accent
 	_inter_fill.color = accent
 	_inter_root.visible = true
+	if cleared > 0:
+		Sfx.play("wave_clear", 0.0)
 	_slide_intermission(_inter_y)
 
 
@@ -194,34 +193,6 @@ func _build_intermission(w: float) -> void:
 	_inter_root.add_child(_inter_fill)
 
 
-func _build_quit_button(w: float, bottom: float) -> void:
-	_quit_button = Panel.new()
-	_quit_button.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_quit_button.size = Vector2(220, 50)
-	_quit_button.position = Vector2((w - 220.0) / 2.0, bottom - 130.0)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.15, 0.04, 0.06, 0.9)
-	sb.border_color = Color(1.0, 0.4, 0.4)
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(6)
-	_quit_button.add_theme_stylebox_override("panel", sb)
-	_quit_button.visible = false
-	add_child(_quit_button)
-	var l := _make_label(Vector2.ZERO, _quit_button.size, 18, HORIZONTAL_ALIGNMENT_CENTER)
-	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	l.text = "QUIT TO MENU"
-	l.modulate = Color(1.0, 0.75, 0.75)
-	l.reparent(_quit_button, false)
-
-
-func set_quit_button_visible(on: bool) -> void:
-	_quit_button.visible = on and Game.touch_ui
-
-
-func quit_rect() -> Rect2:
-	return _quit_button.get_rect() if _quit_button.visible else Rect2()
-
-
 func hide_intermission_now() -> void:
 	if _inter_tween:
 		_inter_tween.kill()
@@ -253,7 +224,7 @@ func _update_wave() -> void:
 
 
 func _update_upgrades() -> void:
-	var t := "PWR %d  DMG %d  ROF %d" % [Game.weapon_level, Game.damage_level, Game.fire_rate_level]
+	var t := "SHOTS %d  DMG %.1f  ROF %d  SPD %d" % [Game.weapon_level, Game.bullet_damage(), Game.fire_rate_level, Game.speed_level]
 	if Game.shield > 0:
 		t += "  SH %d" % Game.shield
 	_upgrades.text = t

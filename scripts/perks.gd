@@ -15,5 +15,6 @@ const DEFS := {
 	"overdrive": {"name": "Overdrive", "desc": "Rapid fire lasts 5 s longer", "max": 3},               # Player
 	"chill": {"name": "Cryo Field", "desc": "Enemy bullets 15% slower", "max": 3},                    # Bullet
 	"second_wind": {"name": "Second Wind", "desc": "Survive one fatal hit (used up)", "max": 2},      # Player
+	"afterburner": {"name": "Afterburner", "desc": "+10% ship speed", "max": 2},                     # Game.ship_speed
 	"glass": {"name": "Glass Cannon", "desc": "+2 bullet damage, but lose a ship now", "max": 1},    # Game
 }

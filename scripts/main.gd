@@ -20,6 +20,7 @@ var hud: Hud
 var shop: Shop
 var draft: PerkDraft
 var menu: MainMenu
+var pause_menu: PauseMenu
 var camera: Camera2D
 
 var _shake := 0.0
@@ -69,10 +70,18 @@ func _ready() -> void:
 	add_child(draft)
 	menu = MainMenu.new()
 	add_child(menu)
+	pause_menu = PauseMenu.new()
+	pause_menu.shop = shop
+	add_child(pause_menu)
+	pause_menu.resume_requested.connect(_toggle_pause)
+	pause_menu.quit_requested.connect(_quit_to_menu)
 	hud.wave_manager = wave_manager
 
 	wave_manager.wave_started.connect(_on_wave_started)
 	wave_manager.intermission_started.connect(hud.show_intermission)
+	wave_manager.sweep.connect(func() -> void:
+		hud.show_message("CLEAN SWEEP!\nsquadron down before it formed up", 1.4, 26)
+		Sfx.play("extra_life", 0.0))
 	wave_manager.intermission_started.connect(func(_n: int, _b: bool, _d: float, _c: int) -> void: Game.save_run())
 	menu.slot_chosen.connect(func(i: int) -> void: _start_game(true, i))
 	menu.daily_chosen.connect(func() -> void: _start_game(true, -1, true))
@@ -106,10 +115,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	var tap := event is InputEventScreenTouch and (event as InputEventScreenTouch).pressed
 	if tap:
 		var pos := (event as InputEventScreenTouch).position
-		if mode == Mode.PLAYING and get_tree().paused and hud.quit_rect().has_point(pos):
-			_quit_to_menu()
-		elif mode == Mode.PLAYING and (get_tree().paused or Game.pause_rect.has_point(pos)):
-			_toggle_pause()  # pause button, or tap anywhere else to resume
+		if mode == Mode.PLAYING and not get_tree().paused and Game.pause_rect.has_point(pos):
+			_toggle_pause()  # pause button; the pause menu handles taps while paused
 		elif mode == Mode.GAME_OVER and _input_lock <= 0.0:
 			_show_menu()
 		return
@@ -140,7 +147,7 @@ func _show_menu() -> void:
 ## Leaves a paused run; its slot keeps the autosave from the start of this wave.
 func _quit_to_menu() -> void:
 	Game.save_high_score()
-	hud.set_quit_button_visible(false)
+	pause_menu.close()
 	_show_menu()
 
 
@@ -190,23 +197,29 @@ func _begin_waves() -> void:
 	wave_manager.start()
 
 
-func _open_draft(then: Callable) -> void:
+## artifacts: boss loot (pick a MAJOR artifact) instead of a perk.
+func _open_draft(then: Callable, artifacts: bool = false) -> void:
 	mode = Mode.DRAFT
 	get_tree().paused = true
 	_after_draft = then
 	if _autoplay:
-		draft.auto_pick.call_deferred()
+		draft.auto_pick.call_deferred(artifacts)
+	elif artifacts:
+		draft.open_artifacts()
 	else:
 		draft.open()
 
 
-## Every Game.SHOP_EVERY waves: perk draft, then the shop.
+## Every Game.SHOP_EVERY waves: perk draft, then the shop. After a boss: artifact first.
 func _on_checkpoint() -> void:
 	get_tree().paused = true
 	# Remove leftover bullets so resuming is safe.
 	for node in get_tree().get_nodes_in_group("bullets"):
 		node.queue_free()
-	_open_draft(_open_shop)
+	if Game.is_boss_wave(Game.wave):
+		_open_draft(func() -> void: _open_draft(_open_shop), true)
+	else:
+		_open_draft(_open_shop)
 
 
 func _on_wave_started(n: int, is_boss: bool) -> void:
@@ -215,6 +228,9 @@ func _on_wave_started(n: int, is_boss: bool) -> void:
 		text = "NEW GAME+ %d\n\n%s" % [Game.loop, text]
 	if is_boss:
 		text += "\n\nWARNING: BOSS"
+		Sfx.play("boss_warning", 0.0)
+	else:
+		Sfx.play("wave_start", 0.0)
 	hud.show_message(text, 2.0 if is_boss or Game.loop > 0 and n == 1 else 1.6, 30)
 
 
@@ -237,11 +253,11 @@ func _on_shop_closed() -> void:
 func _toggle_pause() -> void:
 	var tree := get_tree()
 	tree.paused = not tree.paused
-	var keys := "\n\n\nTAP to resume" if Game.touch_ui else "\n\n\nP / ESC - resume    Q - quit to menu"
-	hud.set_quit_button_visible(tree.paused)
-	if Game.slot >= 0:
-		keys += "\n(progress saved at the start of this wave)"
-	hud.show_message("PAUSED\n\n" + Game.perk_summary() + keys if tree.paused else "", 0.0, 20)
+	hud.show_message("")
+	if tree.paused:
+		pause_menu.open()
+	else:
+		pause_menu.close()
 
 
 func _on_player_destroyed() -> void:

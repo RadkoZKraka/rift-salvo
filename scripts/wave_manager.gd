@@ -12,6 +12,9 @@ signal wave_started(wave: int, is_boss: bool)
 signal intermission_started(next_wave: int, is_boss: bool, duration: float, cleared: int)
 signal loop_started(loop: int)
 signal shop_requested
+## A whole squadron was wiped out before any of it reached its formation slot:
+## that squadron's coins are collected automatically.
+signal sweep
 
 const SPACING := Vector2(40, 34)
 const FORMATION_CENTER_Y := 150.0
@@ -36,6 +39,9 @@ var _cols := 6
 var _cells := {}  # Vector2i(row, col) -> Enemy
 var _pattern_offset := 0
 var _reinforce_timer := 0.0
+## Squadron id -> {"alive": enemies left, "formed": someone reached its slot}.
+var _squads := {}
+var _squad_seq := 0
 
 
 func reset() -> void:
@@ -44,6 +50,7 @@ func reset() -> void:
 	_break_left = 0.0
 	_reserve = 0
 	_cells.clear()
+	_squads.clear()
 	_gen += 1
 
 
@@ -145,6 +152,33 @@ func _process(delta: float) -> void:
 			(shooters.pick_random() as Enemy).fire_at_player()
 
 
+func note_formed(squad: int) -> void:
+	if _squads.has(squad):
+		_squads[squad].formed = true
+
+
+## Called by Enemy._die (after it dropped its coins).
+func enemy_died(squad: int) -> void:
+	if not _squads.has(squad):
+		return
+	var s: Dictionary = _squads[squad]
+	s.alive -= 1
+	if s.alive <= 0:
+		_squads.erase(squad)
+		if not s.formed:
+			_sweep.call_deferred(squad)  # deferred: the last coins are spawned deferred too
+
+
+func _sweep(squad: int) -> void:
+	# Credit now (the shop may pause the game next); the coins still fly to the ship.
+	for c in get_tree().get_nodes_in_group("coins"):
+		var coin := c as Coin
+		if coin.squad == squad and not coin.vacuum:
+			coin.vacuum = true
+			Game.add_credits(coin.value)
+	sweep.emit()
+
+
 func _on_wave_cleared() -> void:
 	_between_waves = true
 	if Game.perk("regen") > 0 and Game.shield < Game.MAX_SHIELD:
@@ -235,6 +269,9 @@ func _entry_patterns() -> Array:
 ## Sends enemies into the given free cells. by_row: the opening wave, one
 ## stream per row; otherwise one reinforcement stream on a random path.
 func _send_squadron(cells: Array, by_row: bool) -> void:
+	_squad_seq += 1
+	var squad := _squad_seq
+	var count := 0
 	var patterns := _entry_patterns()
 	var entry_time := lerpf(2.5, 1.7, _d())
 	var stream_pattern: Array = patterns.pick_random()
@@ -248,9 +285,13 @@ func _send_squadron(cells: Array, by_row: bool) -> void:
 		var delay := cell.x * 1.1 + cell.y * 0.13 if by_row else i * 0.16
 		var e := Enemy.new()
 		e.setup(_kind_for_row(cell.x), slot, self, delay, pattern, entry_time, bullet_speed())
+		e.squad = squad
+		count += 1
 		Game.world.add_child(e)
 		_cells[cell] = e
 		i += 1
+	if count > 0:
+		_squads[squad] = {"alive": count, "formed": false}
 
 
 func _free_cells() -> Array:

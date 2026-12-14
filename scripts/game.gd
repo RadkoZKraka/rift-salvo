@@ -36,6 +36,7 @@ const MAX_DAMAGE := 5
 const MAX_FIRE_RATE := 5
 const MAX_SHIELD := 3
 const MAX_MAGNET := 3
+const MAX_SPEED := 4
 
 const SLOT_COUNT := 3
 const SLOT_PATH := "user://slot_%d.cfg"
@@ -57,16 +58,29 @@ var credits := 0
 var weapon_level := 1
 ## Magnet ability (bought in the shop): pulls coins and pickups in. 0 = none.
 var magnet_level := 0
+## Thrusters upgrade (shop): ship speed. See ship_speed().
+var speed_level := 0
 var damage_level := 1
 var fire_rate_level := 0
 var shield := 0
 ## Roguelike perks picked this run: id -> stacks. See Perks.DEFS.
 var perks := {}
+## Artifacts owned this run: id -> [minor_count, major_count]. See Artifacts.DEFS.
+var artifacts := {}
+## Bonus damage from Power pickups: +5% each, up to POWER_BONUS_MAX.
+var power_bonus := 0.0
+const POWER_STEP := 0.05
+const POWER_BONUS_MAX := 0.20
 
 ## Save slot of the current run (0..SLOT_COUNT-1), or -1 for daily / no saving.
 var slot := -1
 var daily := false
 var daily_best := 0
+
+## Options (pause menu), stored in save.cfg: sound 0 = off .. 3 = high, screen shake.
+var sfx_level := 3
+var shake_on := true
+const SFX_DB := [-80.0, -12.0, -6.0, 0.0]
 
 ## Container for all gameplay objects; set by Main.
 var world: Node2D
@@ -96,10 +110,13 @@ func reset() -> void:
 	credits = 0
 	weapon_level = 1
 	magnet_level = 0
+	speed_level = 0
 	damage_level = 1
 	fire_rate_level = 0
 	shield = 0
 	perks.clear()
+	artifacts.clear()
+	power_bonus = 0.0
 	_next_extra_life = EXTRA_LIFE_EVERY
 	score_changed.emit(score)
 	lives_changed.emit(lives)
@@ -125,6 +142,7 @@ func add_score(points: int) -> void:
 	score_changed.emit(score)
 	while score >= _next_extra_life:
 		_next_extra_life += EXTRA_LIFE_EVERY
+		Sfx.play("extra_life")
 		add_life()
 	if score > high_score:
 		high_score = score
@@ -133,7 +151,7 @@ func add_score(points: int) -> void:
 
 ## Gains are boosted by the "greed" perk.
 func add_credits(amount: int) -> void:
-	credits += int(amount * (1.0 + 0.5 * perk("greed")))
+	credits += int(amount * (1.0 + 0.5 * perk("greed") + artifact("salvage")))
 	credits_changed.emit(credits)
 
 
@@ -170,20 +188,41 @@ func notify_upgrades() -> void:
 	upgrades_changed.emit()
 
 
-## How far coins and pickups get pulled in from (0 = no magnet; level 3 = whole screen).
+## How far coins and pickups get pulled in from (0 = no magnet).
 func magnet_radius() -> float:
-	match magnet_level:
-		0:
-			return 0.0
-		1:
-			return 120.0
-		2:
-			return 220.0
-	return 2000.0
+	return [0.0, 55.0, 85.0, 120.0][clampi(magnet_level, 0, MAX_MAGNET)] + artifact("lodestone")
 
 
-func bullet_damage() -> int:
-	return damage_level + 2 * perk("glass")
+## Speed the magnet pulls things in at (px/s).
+func magnet_pull_speed() -> float:
+	return 150.0 + 40.0 * magnet_level
+
+
+## Ship speed in px/s: +12% per Thrusters level, +10% per Afterburner perk.
+func ship_speed() -> float:
+	return 250.0 * (1.0 + 0.12 * speed_level + 0.10 * perk("afterburner") + artifact("ion_coil"))
+
+
+## Damage of one main-gun bullet: Damage level (+2 Glass Cannon), x Power bonus, x Overcharger.
+func bullet_damage() -> float:
+	return (damage_level + 2 * perk("glass")) * (1.0 + power_bonus) * (1.0 + artifact("overcharger"))
+
+
+# --- artifacts ---------------------------------------------------------------
+
+## Total effect of an artifact id (0 if not owned).
+func artifact(id: String) -> float:
+	if not artifacts.has(id):
+		return 0.0
+	var c: Array = artifacts[id]
+	return c[0] * Artifacts.DEFS[id].minor + c[1] * Artifacts.DEFS[id].major
+
+
+func add_artifact(id: String, major: bool) -> void:
+	var c: Array = artifacts.get(id, [0, 0])
+	c[1 if major else 0] += 1
+	artifacts[id] = c
+	notify_upgrades()
 
 
 # --- perks -----------------------------------------------------------------
@@ -224,7 +263,7 @@ func perk_summary() -> String:
 	var lines: PackedStringArray = []
 	for id: String in perks:
 		if perks[id] > 0 and Perks.DEFS.has(id):
-			lines.append("%s x%d" % [Perks.DEFS[id]["name"], perks[id]])
+			lines.append("%s x%d - %s" % [Perks.DEFS[id]["name"], perks[id], Perks.DEFS[id]["desc"]])
 	return "\n".join(lines) if not lines.is_empty() else "no perks yet"
 
 
@@ -277,7 +316,27 @@ func spawn(node: Node) -> void:
 
 
 func shake(strength: float) -> void:
-	shake_requested.emit(strength)
+	if shake_on:
+		shake_requested.emit(strength)
+
+
+func set_sfx_level(level: int) -> void:
+	sfx_level = clampi(level, 0, 3)
+	_apply_sfx()
+	save_options()
+
+
+func _apply_sfx() -> void:
+	Sfx.enabled = sfx_level > 0
+	Sfx.master_db = SFX_DB[sfx_level]
+
+
+func save_options() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SAVE_PATH)  # keep scores
+	cfg.set_value("options", "sfx_level", sfx_level)
+	cfg.set_value("options", "shake", shake_on)
+	cfg.save(SAVE_PATH)
 
 
 func save_high_score() -> void:
@@ -295,6 +354,9 @@ func _load_high_score() -> void:
 	if cfg.load(SAVE_PATH) == OK:
 		high_score = int(cfg.get_value("scores", "high", 0))
 		daily_best = int(cfg.get_value("scores", "daily_best", 0))
+		sfx_level = int(cfg.get_value("options", "sfx_level", 3))
+		shake_on = bool(cfg.get_value("options", "shake", true))
+	_apply_sfx.call_deferred()  # Sfx autoload is created after Game
 
 
 # --- save slots ----------------------------------------------------------------
@@ -313,10 +375,13 @@ func save_run() -> void:
 	cfg.set_value("run", "credits", credits)
 	cfg.set_value("run", "weapon_level", weapon_level)
 	cfg.set_value("run", "magnet_level", magnet_level)
+	cfg.set_value("run", "speed_level", speed_level)
 	cfg.set_value("run", "damage_level", damage_level)
 	cfg.set_value("run", "fire_rate_level", fire_rate_level)
 	cfg.set_value("run", "shield", shield)
 	cfg.set_value("run", "perks", perks)
+	cfg.set_value("run", "artifacts", artifacts)
+	cfg.set_value("run", "power_bonus", power_bonus)
 	cfg.set_value("run", "next_extra_life", _next_extra_life)
 	cfg.set_value("run", "saved_at", Time.get_unix_time_from_system())
 	cfg.save(SLOT_PATH % slot)
@@ -336,10 +401,13 @@ func load_run(i: int) -> bool:
 	credits = int(cfg.get_value("run", "credits", 0))
 	weapon_level = int(cfg.get_value("run", "weapon_level", 1))
 	magnet_level = int(cfg.get_value("run", "magnet_level", 0))
+	speed_level = int(cfg.get_value("run", "speed_level", 0))
 	damage_level = int(cfg.get_value("run", "damage_level", 1))
 	fire_rate_level = int(cfg.get_value("run", "fire_rate_level", 0))
 	shield = int(cfg.get_value("run", "shield", 0))
 	perks = cfg.get_value("run", "perks", {})
+	artifacts = cfg.get_value("run", "artifacts", {})
+	power_bonus = float(cfg.get_value("run", "power_bonus", 0.0))
 	_next_extra_life = int(cfg.get_value("run", "next_extra_life", EXTRA_LIFE_EVERY))
 	score_changed.emit(score)
 	lives_changed.emit(lives)

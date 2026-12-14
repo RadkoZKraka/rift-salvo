@@ -7,7 +7,7 @@ enum State { WAITING, ENTERING, FORMATION, WARNING, DIVING, RETURNING }
 
 var kind: Kind = Kind.GRUNT
 var state: State = State.WAITING
-var hp := 1
+var hp := 1.0
 var points := 100
 var color := Color.WHITE
 var radius := 12.0
@@ -16,7 +16,9 @@ var slot := Vector2.ZERO
 var manager: WaveManager
 ## Boss minions dive once and vanish instead of returning to formation.
 var kamikaze := false
-var max_hp := 1
+var max_hp := 1.0
+## Squadron this enemy flew in with (-1 = none, e.g. boss minions).
+var squad := -1
 
 var _delay := 0.0
 var _t := 0.0
@@ -73,17 +75,17 @@ func _apply_kind(k: Kind) -> void:
 	var l := Game.loop
 	match kind:
 		Kind.GRUNT:
-			hp = roundi(1.0 * m)
+			hp = float(roundi(1.0 * m))
 			points = 100
 			color = Color(0.4, 1.0, 0.5)
 			radius = 11.0
 		Kind.SHOOTER:
-			hp = roundi(2.0 * m)
+			hp = float(roundi(2.0 * m))
 			points = 150
 			color = Color(1.0, 0.4, 0.9)
 			radius = 11.0
 		Kind.TANK:
-			hp = roundi(4.0 * m)
+			hp = float(roundi(4.0 * m))
 			points = 300
 			color = Color(1.0, 0.65, 0.2)
 			radius = 15.0
@@ -119,6 +121,8 @@ func _process(delta: float) -> void:
 			_advance_path(delta, manager.slot_position(slot))
 			if _t >= 1.0:
 				state = State.FORMATION
+				if manager:
+					manager.note_formed(squad)
 		State.FORMATION:
 			position = manager.slot_position(slot)
 		State.WARNING:
@@ -163,6 +167,7 @@ func start_dive(target_x: float, duration: float) -> void:
 	_dive_duration = duration
 	_warn = WARN_TIME * (0.6 if kamikaze else 1.0)
 	state = State.WARNING
+	Sfx.play("dive")
 
 
 func is_diving() -> bool:
@@ -201,13 +206,15 @@ func fire_at_player() -> void:
 	Game.spawn(Bullet.create(position + Vector2(0, 10), Vector2.DOWN.rotated(ang) * _bullet_speed, false))
 
 
-func take_damage(amount: int) -> void:
+func take_damage(amount: float) -> void:
 	if hp <= 0:
 		return
 	hp -= amount
 	_flash = 0.08
 	if hp <= 0:
 		_die()
+	else:
+		Sfx.play("hit")
 
 
 func _advance_path(delta: float, end: Vector2) -> void:
@@ -219,9 +226,12 @@ func _die() -> void:
 	var diving := state == State.DIVING
 	Game.add_score(points * (2 if diving else 1))
 	Game.spawn(Explosion.create(position, color, 1.6 if kind == Kind.TANK else 1.0))
+	Sfx.play("explode")
 	Game.shake(6.0 if kind == Kind.TANK else 2.5)
 	if not kamikaze:
-		Coin.burst(position, maxi(1, int(points / 20.0)), 3)
+		Coin.burst(position, maxi(1, int(points / 20.0)), 3, squad)
+	if manager and squad >= 0:
+		manager.enemy_died(squad)
 	var drop_chance := 0.03
 	match kind:
 		Kind.SHOOTER:
@@ -257,7 +267,7 @@ func _on_area_entered(area: Area2D) -> void:
 
 
 func _draw() -> void:
-	var dmg := 1.0 - float(hp) / max_hp
+	var dmg := 1.0 - hp / max_hp
 	if state == State.WARNING:
 		# Red warning ring and "!" before a dive.
 		var blink := 0.5 + 0.5 * sin(_anim * 30.0)

@@ -9,7 +9,7 @@ var _target: Node2D
 var _t := 0.0
 
 
-static func create_missile(pos: Vector2, side: float, dmg: int) -> Missile:
+static func create_missile(pos: Vector2, side: float, dmg: float) -> Missile:
 	var m := Missile.new()
 	m.position = pos
 	m.velocity = Vector2(side * 0.6, -1.0).normalized() * SPEED

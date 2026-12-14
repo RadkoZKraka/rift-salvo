@@ -10,14 +10,19 @@ var value := 1
 var velocity := Vector2.ZERO
 var _t := 0.0
 var _pulled := false
+## Set when a wave is wiped before it formed up: fly to the player from anywhere.
+var vacuum := false
+## Squadron of the enemy that dropped it (for the clean-sweep bonus), -1 = none.
+var squad := -1
 
 
 ## Spawns `total` credits around pos as up to `max_coins` coins that burst outwards.
-static func burst(pos: Vector2, total: int, max_coins: int = 3) -> void:
+static func burst(pos: Vector2, total: int, max_coins: int = 3, squad: int = -1) -> void:
 	var n := clampi(ceili(total / 6.0), 1, max_coins)
 	for i in n:
 		var c := Coin.new()
 		c.value = total / n + (1 if i < total % n else 0)
+		c.squad = squad
 		c.position = pos
 		var spread := 60.0 + 20.0 * n
 		c.velocity = Vector2(randf_range(-spread, spread), randf_range(-140.0, -60.0))
@@ -41,9 +46,11 @@ func _process(delta: float) -> void:
 	_t += delta
 	var player := get_tree().get_first_node_in_group("player") as Node2D
 	var reach := Game.magnet_radius()
-	if player and reach > 0.0 and (_pulled or position.distance_to(player.position) < reach):
+	if player and vacuum:
+		position = position.move_toward(player.position, 650.0 * delta)
+	elif player and reach > 0.0 and (_pulled or position.distance_to(player.position) < reach):
 		_pulled = true  # once caught by the beam, it never lets go
-		position = position.move_toward(player.position, (320.0 + 120.0 * Game.magnet_level) * delta)
+		position = position.move_toward(player.position, Game.magnet_pull_speed() * delta)
 	else:
 		# Pop out, then settle into a gentle fall.
 		velocity = velocity.move_toward(Vector2(0, FALL_SPEED), 260.0 * delta)
